@@ -141,7 +141,7 @@
     const hasMirror = Boolean(state.shownSnapshot);
     byId('remote-refresh').disabled = !state.token;
     byId('remote-disconnect').disabled = !state.token;
-    byId('remote-layout').hidden = !hasMirror;
+    byId('remote-layout').hidden = !hasMirror || state.shownSnapshot?.mobile?.source==='pc-native';
     byId('remote-layout').setAttribute('aria-pressed', String(state.pcLayout));
     byId('remote-layout').textContent = state.pcLayout ? 'A1モバイルへ' : '旧PC表示';
     global.CmsRemoteMobile?.setConnected(connected, state.actionBusy);
@@ -262,13 +262,25 @@
       // A slower refresh response must never roll the mirror back after a newer SSE snapshot.
       if (!Number.isSafeInteger(revision) || revision < state.revision) { updateShell(); return; }
       state.revision = revision;
-      const snapshot = data.snapshot;
+      // Older PC 0.7.4 sent the native model without the browser envelope.
+      // Accept that bounded model during rolling updates as well.
+      const snapshot = data.snapshot?.version===2 && Array.isArray(data.snapshot.records)
+        ? {html:'',mobile:data.snapshot} : data.snapshot;
       if (state.approved && snapshot && typeof snapshot.html === 'string' && snapshot.html.length <= 2097152) {
         state.snapshot = snapshot; state.snapshotRevision = revision;
+        state.healthy = true;
         renderSnapshot();
+        if ((state.pcLayout || state.legacyMode) && !snapshot.html) requestPresentation();
       }
       updateShell();
       return;
+    }
+    if (event === 'patch') {
+      const revision=Number(data.revision);
+      if(!state.snapshot?.mobile?.player || !Number.isSafeInteger(revision) || revision<=state.snapshotRevision)return;
+      state.revision=revision;state.snapshotRevision=revision;state.transport=true;state.healthy=true;
+      state.snapshot={...state.snapshot,mobile:{...state.snapshot.mobile,player:{...state.snapshot.mobile.player,...data.player}}};
+      renderSnapshot();updateShell();return;
     }
     if (event === 'ack') {
       if (Number.isSafeInteger(data.revision) && data.revision >= state.revision) state.revision = data.revision;
@@ -289,7 +301,9 @@
       state.hostOnline = result.hostOnline !== false;
       if (result.status === 'approved') state.approved = true;
       if (result.status === 'revoked' || result.status === 'expired') { resetConnection('PCとの接続が解除されました。'); return; }
-      if (userInitiated) state.healthy = true;
+      // A fresh PC snapshot makes controls safe again after an uncertain ACK.
+      // The failed command is never replayed automatically.
+      if (userInitiated || result.status === 'approved' && result.snapshot) state.healthy = true;
       if (result.status === 'approved') state.transport = true;
       if (result.snapshot) handleServerEvent('state', result, true);
       if (userInitiated && !state.transport) { clearTimeout(state.reconnectTimer); startEvents(state.connectionEpoch); }
@@ -727,7 +741,14 @@
   byId('remote-refresh').addEventListener('click', () => refreshState(true).catch(() => {}));
   byId('remote-disconnect').addEventListener('click', () => disconnect());
   byId('remote-cancel').addEventListener('click', () => disconnect());
-  byId('remote-layout').addEventListener('click', () => { state.pcLayout = !state.pcLayout; state.focusEditing = false; renderSnapshot(); });
+  let presentationAt=0;
+  function requestPresentation() {
+    if (!state.approved || Date.now()-presentationAt<20000) return;
+    presentationAt=Date.now();
+    void queueCommand({kind:'action',action:'presentation',args:{legacy:state.pcLayout||state.legacyMode}});
+  }
+  byId('remote-layout').addEventListener('click', () => { state.pcLayout = !state.pcLayout; state.focusEditing = false; presentationAt=0;requestPresentation();renderSnapshot(); });
+  setInterval(()=>{if(state.token && (state.pcLayout || state.legacyMode))requestPresentation();},20000);
   global.addEventListener('online', () => { if (state.token) { clearTimeout(state.reconnectTimer); startEvents(state.connectionEpoch); } });
   global.addEventListener('offline', () => { state.transport = false; invalidateCommands('通信が切断されました。'); updateShell(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.token) refreshState(false).catch(() => {}); });

@@ -84,7 +84,15 @@
   };
   $('native-expand').onclick=()=>fullscreen(true);$('native-back').onclick=()=>fullscreen(false);
   $('native-sort').value=localSort;
-  $('native-search').oninput=()=>{limit=80;listKey='';renderList();};$('native-sort').onchange=()=>{localSort=phoneSorts.includes($('native-sort').value)?$('native-sort').value:'pc';try{sessionStorage.setItem('cms-remote-phone-sort',localSort);}catch(_){}limit=80;listKey='';renderList();};
+  let pendingSort=null, sortSequence=0;
+  $('native-search').oninput=()=>{limit=80;listKey='';renderList();};
+  $('native-sort').onchange=async()=>{
+    const requested=$('native-sort').value, sequence=++sortSequence;
+    localSort=requested==='pc'?(model?.player.sort||'custom'):requested;
+    pendingSort=localSort;limit=80;listKey='';renderList();
+    try { await send('sort',{sort:localSort}); }
+    finally { if(sequence===sortSequence){pendingSort=null;if(model)update(model);} }
+  };
   const list=$('native-list');
   // These gestures change the phone view only. They never forward scroll/DOM
   // events to the PC. Keep touch fallback for Safari's native pointercancel.
@@ -137,7 +145,7 @@
     let songs=source.filter(item=>(folder==='__all'||folder==='__smart_queue'||(membership?membership.has(item.contentKey):item.folders.includes(folder)))&&(!query||(item.title+' '+item.artist+' '+(item.tags || []).join(' ')).toLocaleLowerCase().includes(query)));
     if(folder==='__smart_queue')return songs;
     const sort=localSort;
-    if(sort==='pc' && folder!=='__smart_queue' && Array.isArray(model.player.sortKeys)){
+    if((sort==='pc' || sort===model.player.sort && !pendingSort) && folder!=='__smart_queue' && Array.isArray(model.player.sortKeys)){
       const ranks=new Map(model.player.sortKeys.map((key,index)=>[key,index]));songs=songs.slice().sort((a,b)=>(ranks.get(a.contentKey)??Infinity)-(ranks.get(b.contentKey)??Infinity));
     }else if(!['pc','custom'].includes(sort))songs=songs.slice().sort((a,b)=>sort==='newest'?b.savedAt-a.savedAt:sort==='oldest'?a.savedAt-b.savedAt:sort==='playCount_desc'?b.playCount-a.playCount:sort==='title_desc'?b.title.localeCompare(a.title):a.title.localeCompare(b.title));
     return songs;
@@ -155,6 +163,7 @@
     const key=JSON.stringify([model.source,model.capabilities,view,smartTab,folder,limit,rows,model.player.item?.contentKey,model.player.queueId,model.player.queueRevision,model.player.currentQueueItemId]);if(key===listKey)return;listKey=key;
     const context=JSON.stringify([view,smartTab,folder,$('native-sort').value,$('native-search').value,folder==='__smart_queue'?model.player.queueId:'']);
     if(renderedListContext)scrollPositions.set(renderedListContext,list.scrollTop);
+    while(scrollPositions.size>64)scrollPositions.delete(scrollPositions.keys().next().value);
     const oldTop=context===renderedListContext?list.scrollTop:scrollPositions.get(context)||0;
     renderedListContext=context;list.replaceChildren();
     if(view==='smart'&&smartTab==='saved') {
@@ -255,14 +264,20 @@
     const p=model.player;
     if(!initialized && model.folders.some(item=>item.id===p.folderId))folder=p.folderId;
     const sortName={custom:'登録順',newest:'新しい順',oldest:'古い順',title_asc:'名前順 ↑',title_desc:'名前順 ↓',playCount_desc:'再生回数順',recommended:'おすすめ順'}[p.sort] || '登録順';
-    $('native-sort').querySelector('[value="pc"]').textContent='PC：'+sortName;
-    $('native-sort').value=localSort;
+    const sharedSort=p.sort || 'custom';
+    if(!pendingSort)localSort=phoneSorts.includes(sharedSort)?sharedSort:'pc';
+    const sortControl=$('native-sort'),label='PC：'+sortName;
+    // Do not mutate a native picker while the user's finger is choosing.
+    if(document.activeElement!==sortControl){
+      const option=sortControl.querySelector('[value="pc"]');if(option.textContent!==label)option.textContent=label;
+      if(sortControl.value!==localSort)sortControl.value=localSort;
+    }
     $('native-title').textContent=p.item?.title || '曲を選んでください';$('native-artist').textContent=p.item?.artist || '音声はPCから出ます';safeArt($('native-art'),p.item?.thumbnail);
     const artwork=transport.safeImageUrl(p.item?.thumbnail);root.style.setProperty('--native-artwork',artwork?'url('+JSON.stringify(artwork)+')':'none');
     root.dataset.theme=['sf','modern','nerv'].includes(p.settings.theme)?p.settings.theme:'sf';
     document.body.dataset.theme=root.dataset.theme;
     $('native-art-empty').hidden=Boolean(artwork);$('native-source').textContent='再生元：'+(model.folders.find(item=>item.id===(p.playbackFolderId||p.folderId))?.name || p.item?.folders?.[0] || 'PCの再生キュー');
-    icon($('native-play'),p.intent==='playing'?'pause':'play');$('native-play').setAttribute('aria-label',p.intent==='playing'?'PCで一時停止':'PCで再生');
+    const playIcon=p.intent==='playing'?'pause':'play';if($('native-play').dataset.icon!==playIcon){$('native-play').dataset.icon=playIcon;icon($('native-play'),playIcon);}$('native-play').setAttribute('aria-label',p.intent==='playing'?'PCで一時停止':'PCで再生');
     $('native-lock').textContent=p.locked?'▢ ロック解除':'▣ ロック';
     $('native-time').textContent=time(p.time);$('native-duration').textContent=time(p.duration);
     if(document.activeElement!==$('native-seek'))$('native-seek').value=p.duration?String(Math.round(p.time/p.duration*1000)):'0';
@@ -293,12 +308,16 @@
   }
   function setConnected(value,busy=false) {
     connected=value;
-    root.querySelectorAll('button,input,select,textarea').forEach(node=>{if(!node.closest('#native-confirm'))node.disabled=!value;});
-    if(busy)root.querySelectorAll('.native-player button,.native-player input,#native-create button,#native-settings button,.native-saved-card button,.native-row button').forEach(node=>{node.disabled=true;});
-    generate.disabled=!value || busy || generating;
-    if(model)$('native-cloud-refresh').disabled=!value||busy||!model.cloud.connected;
-    for(const input of audioControls)input.disabled=!value||busy||!model?.audio?.supported&&model?.audio?.reason!=='not-started';
-    $('native-sort').disabled=!value||folder==='__smart_queue';
+    const busySelector='.native-player button,.native-player input,#native-create button,#native-settings button,.native-saved-card button,.native-row button';
+    root.querySelectorAll('button,input,select,textarea').forEach(node=>{
+      if(node.closest('#native-confirm'))return;
+      let disabled=!value || busy && node.matches(busySelector);
+      if(node===generate)disabled ||= generating;
+      if(node.id==='native-cloud-refresh')disabled ||= !model?.cloud.connected;
+      if(node.dataset.audio)disabled ||= !model?.audio?.supported&&model?.audio?.reason!=='not-started';
+      if(node.id==='native-sort')disabled ||= folder==='__smart_queue';
+      if(node.disabled!==disabled)node.disabled=disabled;
+    });
   }
   window.CmsRemoteMobile=Object.freeze({update,setConnected});window.dispatchEvent(new Event('cms-remote-mobile-ready'));
 })();
