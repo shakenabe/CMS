@@ -32,7 +32,10 @@
   function safeStyleUrl(value, origin) {
     try {
       const url = new URL(value, origin);
-      return url.origin === origin && /\.css$/i.test(url.pathname) && !url.username && !url.password ? url.href : '';
+      if (url.origin !== origin || url.username || url.password) return '';
+      // The public host lives under /CMS; the LAN relay serves these files at /.
+      const name = /^\/(?:CMS\/)?([a-z0-9_-]+\.css)$/i.exec(url.pathname)?.[1];
+      return name ? new URL('/' + name + url.search, origin).href : '';
     } catch (_) { return ''; }
   }
 
@@ -665,6 +668,7 @@
       return;
     }
     native.hidden=true;byId('remote-frame').hidden=false;
+    if (snapshot && !state.frameDoc) initializeFrame();
     const doc = state.frameDoc;
     if (!snapshot || !doc || state.composing) return;
     const active=doc.activeElement;
@@ -713,6 +717,7 @@
 
   function initializeFrame() {
     const frame = byId('remote-frame');
+    if (frame.hasAttribute('srcdoc')) return;
     frame.addEventListener('load', () => {
       const doc = frame.contentDocument;
       if (!doc || doc.documentElement.dataset.remoteReady) return;
@@ -736,7 +741,6 @@
     finally{state.actionBusy=false;updateShell();}
   },safeImageUrl:value=>safeImageUrl(value,global.location.origin),notify});
   global.addEventListener('cms-remote-mobile-ready',()=>{renderSnapshot();updateShell();});
-  initializeFrame();
   byId('remote-pair-form').addEventListener('submit', event => { event.preventDefault(); claim(extractInvite(byId('remote-invite').value)); });
   byId('remote-refresh').addEventListener('click', () => refreshState(true).catch(() => {}));
   byId('remote-disconnect').addEventListener('click', () => disconnect());
@@ -753,7 +757,10 @@
   global.addEventListener('offline', () => { state.transport = false; invalidateCommands('通信が切断されました。'); updateShell(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.token) refreshState(false).catch(() => {}); });
   const initialInvite = extractInvite(global.location.href);
-  if (global.location.hash) global.history.replaceState(null, '', global.location.pathname + global.location.search);
+  if (global.location.hash) {
+    try { global.history.replaceState(null, '', global.location.pathname + global.location.search); }
+    catch (_) { /* Embedded browsers can disallow rewriting history. */ }
+  }
   updateShell();
   if (initialInvite) claim(initialInvite);
 })(typeof window === 'undefined' ? globalThis : window);

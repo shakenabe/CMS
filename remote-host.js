@@ -109,8 +109,9 @@
             const label = document.createElement('span'); label.textContent = '音声・動画はPCで再生しています'; card.append(label); container.append(card);
         }
         controls = next;
+        const styleBase = new URL('.', location.href);
         const snapshot = { html: clone.innerHTML, bodyClass: clone.className, bodyStyle: safeStyle(document.body.getAttribute('style')),
-            title: 'CMS — PCを遠隔操作', css: Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(link=>new URL(link.href)).filter(url=>url.origin===location.origin).map(url=>url.pathname+url.search),
+            title: 'CMS — PCを遠隔操作', css: Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(link=>new URL(link.href)).filter(url=>url.origin===styleBase.origin && url.pathname.startsWith(styleBase.pathname)).map(url=>url.pathname.slice(styleBase.pathname.length)+url.search),
             styles: wantMirror ? Array.from(document.head.querySelectorAll('style')).map(style=>safeStyle(style.textContent)).join('\n').slice(0,150000) : '',
             playback: { title: document.getElementById('widget-title')?.textContent || '未再生', artist: document.getElementById('widget-artist')?.textContent || '' },
             mobile:window.CmsRemoteModel?.snapshot(),
