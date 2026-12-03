@@ -29,7 +29,8 @@
     if(typeof settings?.limiter!=='boolean'||typeof settings?.leveling!=='boolean')throw new Error('音声処理の設定が不正です。');
     const gainDb=settings.gainDb??state.gainDb??0;
     if(!Number.isFinite(gainDb)||gainDb< -30||gainDb>12)throw new Error('再生ゲインは −30〜+12 dB の範囲で指定してください。');
-    try{state=await request('settings',{limiter:settings.limiter,leveling:settings.leveling,gainDb});}
+    const requestGain=gainDb!==0 || (state.gainDb || 0)!==0;
+    try{state=await request('settings',{limiter:settings.limiter,leveling:settings.leveling,...(requestGain?{gainDb}:{})});}
     catch(error){state={...state,supported:false,reason:error.message};publish();throw error;}
     publish();
     if(!state.supported && state.reason!=='not-started')throw new Error(state.reason||'この再生経路は音声処理に対応していません。');return {...state};
