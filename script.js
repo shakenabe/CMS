@@ -2017,7 +2017,7 @@ function playTrackFromView(songs, index, folderId = currentFolderId) {
         playbackMediaState = 'loading';
         return loadVideo(index);
     }
-    return startPlaylist(songs, index, { folderId });
+    return startPlaylist(songs, index, { folderId, sortOrder: currentSortOrder });
 }
 
 let libraryRecommendationRanks = null;
@@ -2055,21 +2055,28 @@ function buildLibrary() {
         const orderB = sB && typeof sB.order === 'number' ? sB.order : (fOrderIndex.get(b) ?? 0) + 10000;
         return orderA - orderB;
     });
-    const virtualFolders = [{ id: '__all', name: 'All', songs: sortSongs(items) }];
+    const virtualFolders = [{ id: '__all', name: 'All', songs: sortSongs(items, '__all') }];
     const playbackQueueFolder = getPlaybackQueueFolder();
     if (playbackQueueFolder) virtualFolders.push(playbackQueueFolder);
     if (appSettings.vocaloidCollectionEnabled) {
         virtualFolders.push({
             id: '__vocaloid',
             name: 'ボカロ / Kiite',
-            songs: sortSongs(items.filter(item => item?.vocaloidInfo?.matched === true))
+            songs: sortSongs(items.filter(item => item?.vocaloidInfo?.matched === true), '__vocaloid')
         });
     }
-    musicLibrary = [...virtualFolders, ...fNames.map(n => ({ id: n, name: n, songs: sortSongs(fMap.get(n)) }))];
+    musicLibrary = [...virtualFolders, ...fNames.map(n => ({ id: n, name: n, songs: sortSongs(fMap.get(n), n) }))];
 }
-function sortSongs(songs) {
+function sortSongs(songs, folderId) {
     if (currentSortOrder === 'recommended' && libraryRecommendationRanks) {
-        return [...songs].sort((a,b)=>(libraryRecommendationRanks.get(a)??Infinity)-(libraryRecommendationRanks.get(b)??Infinity));
+        const ranked = [...songs].sort((a,b)=>(libraryRecommendationRanks.get(a)??Infinity)-(libraryRecommendationRanks.get(b)??Infinity));
+        if (!folderId || currentPlaybackContext?.folderId !== folderId || currentPlaybackContext.sortOrder !== 'recommended') return ranked;
+        // Keep the viewed folder in the same order as its active playback queue.
+        // Newly added records follow the queued tracks in their calculated order.
+        const key = item => JSON.stringify([item.id ?? null, window.CMSRecommendationEngine.normalizeContentKey(item)]);
+        const ranks = new Map();
+        currentPlaylist.forEach((item, index) => { const id = key(item); if (!ranks.has(id)) ranks.set(id, index); });
+        return ranked.sort((a,b)=>(ranks.get(key(a))??Infinity)-(ranks.get(key(b))??Infinity));
     }
     return[...songs].sort((a, b) => { const sf = (s) => s || ""; switch (currentSortOrder) { case 'title_asc': return sf(a.title).localeCompare(sf(b.title)); case 'title_desc': return sf(b.title).localeCompare(sf(a.title)); case 'newest': return b.safeDate - a.safeDate; case 'oldest': return a.safeDate - b.safeDate; case 'playCount_desc': return b.safePlayCount - a.safePlayCount; case 'custom': default: return a.originalIndex - b.originalIndex; } });
 }
@@ -2717,7 +2724,6 @@ function setupStatsModal() {
 
 function renderTracks(songs, { preserveScroll = false } = {}) {
     const previousScroll = trackListEl.scrollTop;
-    trackListEl.innerHTML = '';
     window.__cmsAutoTrackScrollUntil = Date.now() + 300;
     trackListEl.scrollTop = 0;
     currentRenderSongs = songs;
@@ -2725,6 +2731,7 @@ function renderTracks(songs, { preserveScroll = false } = {}) {
     trackVirtualStart = -1;
     trackVirtualEnd = -1;
     if (songs.length === 0) {
+        trackListEl.replaceChildren();
         window.CmsUI?.renderEmptyState(trackListEl, {
             title: currentSearchQuery ? '検索結果がありません' : '動画がありません',
             description: currentSearchQuery ? '検索語を変更するか、検索条件を解除してください。' : 'このフォルダへ動画を追加できます。',
@@ -2734,12 +2741,9 @@ function renderTracks(songs, { preserveScroll = false } = {}) {
         });
         return;
     }
+    if (preserveScroll) trackListEl.scrollTop = previousScroll;
     renderTrackWindow({ force: true });
-    if (preserveScroll) {
-        trackListEl.scrollTop = previousScroll;
-        renderTrackWindow({ force: true });
-        updateActiveTrackUI();
-    }
+    if (preserveScroll) updateActiveTrackUI();
 }
 
 function loadMoreTracks() {

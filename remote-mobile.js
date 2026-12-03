@@ -23,7 +23,9 @@
     svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width',name==='pause'?'4':'2');svg.setAttribute('stroke-linecap','round');path.setAttribute('d',paths[name]||paths.play);svg.append(path);node.replaceChildren(svg);
   }
   const time=value=>Math.floor(Math.max(0,Number(value)||0)/60)+':'+String(Math.floor(Math.max(0,Number(value)||0)%60)).padStart(2,'0');
+  const wideLayout=window.matchMedia('(min-width:700px)');
   root.innerHTML=`
+    <aside class="native-desktop-folders" aria-label="ライブラリのフォルダ"><h2>ライブラリ</h2><div id="native-desktop-folder-list"></div></aside>
     <section class="native-player" aria-label="PCで再生中">
       <div class="native-player-heading"><span>再生中の曲 · PC PLAYER</span><button type="button" id="native-lock">▣ ロック</button></div>
       <div class="native-artwork"><img id="native-art" alt="再生中の曲のサムネイル"><span id="native-art-empty" aria-hidden="true">♫</span></div>
@@ -79,9 +81,11 @@
   $('native-folder-close').onclick=()=>folderDialog.close();
   folderDialog.addEventListener('close',()=>{$('native-folders').setAttribute('aria-expanded','false');$('native-folders').focus({preventScroll:true});});
   const fullscreen=value=>{
+    value=value&&!wideLayout.matches;
     root.classList.toggle('native-fullscreen',value);$('native-back').hidden=!value;$('native-expand').hidden=value;
     $('native-gesture-hint').textContent=value?'一覧の先頭から下にスワイプして再生画面へ':'曲一覧を上にスクロールして拡大';
   };
+  wideLayout.addEventListener?.('change',()=>fullscreen(false));
   $('native-expand').onclick=()=>fullscreen(true);$('native-back').onclick=()=>fullscreen(false);
   $('native-sort').value=localSort;
   let pendingSort=null, sortSequence=0;
@@ -100,7 +104,7 @@
   const atStart=()=>list.scrollTop<=8;
   const begin=(x,y,id)=>({x,y,id,expanded:root.classList.contains('native-fullscreen'),atStart:atStart()});
   const move=(start,x,y,event)=>{
-    if(!start)return;
+    if(!start||wideLayout.matches)return;
     const dx=x-start.x,dy=y-start.y;
     if(Math.abs(dy)<16 || Math.abs(dy)<=Math.abs(dx)*1.1)return;
     suppressClickUntil=Date.now()+500;
@@ -116,6 +120,7 @@
   list.addEventListener('click',event=>{if(Date.now()<suppressClickUntil){event.preventDefault();event.stopImmediatePropagation();}},{capture:true});
   for(const name of ['pointerup','pointercancel','touchend','touchcancel'])window.addEventListener(name,finish,{passive:true});
   list.addEventListener('wheel',event=>{
+    if(wideLayout.matches)return;
     if(event.deltaY< -8 && atStart() && root.classList.contains('native-fullscreen')){collapseUntil=Date.now()+450;fullscreen(false);if(event.cancelable)event.preventDefault();}
     else if(event.deltaY>8 && Date.now()>collapseUntil)fullscreen(true);
   },{passive:false});
@@ -125,9 +130,24 @@
   let folderKey='';
   function renderFolders(){
     if(!model)return;const key=JSON.stringify([model.folders,folder]);if(key===folderKey)return;folderKey=key;
-    const target=$('native-folder-list');target.replaceChildren();
-    // PC snapshot order is authoritative; never alphabetize on the phone.
-    for(const item of model.folders){const pick=button('',()=>{folder=item.id;limit=80;listKey='';folderDialog.close();render();},target);pick.className='native-folder';pick.dataset.folderId=item.id;pick.setAttribute('aria-current',String(item.id===folder));el('span',(item.id===folder?'✓ ':'▱ ')+item.name,pick);el('strong',String(item.count),pick);}
+    for(const target of [$('native-folder-list'),$('native-desktop-folder-list')]){
+      const previousScroll=target.scrollTop;
+      const buttons=new Map([...target.children].map(node=>[node.dataset.folderId,node]));
+      const rows=model.folders.map(item=>{
+        const pick=buttons.get(item.id)||button('',()=>{
+          view='library';folder=item.id;limit=80;listKey='';
+          if(folderDialog.open)folderDialog.close();
+          render();
+        });
+        if(!pick.firstChild){pick.className='native-folder';pick.dataset.folderId=item.id;el('span','',pick);el('strong','',pick);}
+        pick.setAttribute('aria-current',String(item.id===folder));
+        pick.firstChild.textContent=(item.id===folder?'✓ ':'▱ ')+item.name;
+        pick.lastChild.textContent=String(item.count);
+        return pick;
+      });
+      if(rows.length!==target.children.length||rows.some((row,index)=>target.children[index]!==row))target.replaceChildren(...rows);
+      target.scrollTop=previousScroll;
+    }
   }
   function row(item,parent,playAction) {
     const article=el('article',null,parent);article.className='native-row';article.dataset.queueItemId=item.queueItemId||'';
