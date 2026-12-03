@@ -10,10 +10,11 @@
         'btn-edit-bg-position','btn-edit-pocket-layout','pocket-layout-done','btn-toggle-edit','btn-edit-mode','btn-edit-cancel', 'btn-add-video-url']);
     let controls = new Map(), nodeKeys = new WeakMap(), revision = 0, serial = 0;
     let hostToken = '', session = null, abort = null, observer = null, timer = 0, heartbeat = 0;
-    let previousSnapshot = '', publishing = false, dirty = false, commandChain = Promise.resolve();
+    let previousSnapshot = '', previousStructure = '', lastFullStateAt = 0, publishing = false, dirty = false, commandChain = Promise.resolve();
     const handled = new Map(), peers = new Map();
     const publicationWaiters=[];
-    let transportGeneration = 0;
+    let transportGeneration = 0, mirrorUntil = 0;
+    const mirrorDocument = document.implementation.createHTMLDocument('');
 
     function signature(node) {
         const row = node.closest('.w-t-item,.w-f-item,.m-f-item,.cms-rec-row');
@@ -94,8 +95,11 @@
         originals.forEach((child,i) => { if (copies[i]) sanitizeClone(child,copies[i],next); });
     }
     function captureMirror() {
-        const next = new Map(), clone = document.body.cloneNode(true);
-        sanitizeClone(document.body, clone, next);
+        const next = new Map(), wantMirror = Date.now() < mirrorUntil;
+        // An inert owner document prevents cloned IMG/IFRAME/custom elements
+        // from starting resource loads before sanitization. A1 needs no DOM copy.
+        const clone = wantMirror ? mirrorDocument.importNode(document.body, true) : mirrorDocument.createElement('body');
+        if (wantMirror) sanitizeClone(document.body, clone, next);
         const container = clone.querySelector('#player-container');
         if (container) {
             container.replaceChildren();
@@ -107,7 +111,7 @@
         controls = next;
         const snapshot = { html: clone.innerHTML, bodyClass: clone.className, bodyStyle: safeStyle(document.body.getAttribute('style')),
             title: 'CMS — PCを遠隔操作', css: Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(link=>new URL(link.href)).filter(url=>url.origin===location.origin).map(url=>url.pathname+url.search),
-            styles: Array.from(document.head.querySelectorAll('style')).map(style=>safeStyle(style.textContent)).join('\n').slice(0,150000),
+            styles: wantMirror ? Array.from(document.head.querySelectorAll('style')).map(style=>safeStyle(style.textContent)).join('\n').slice(0,150000) : '',
             playback: { title: document.getElementById('widget-title')?.textContent || '未再生', artist: document.getElementById('widget-artist')?.textContent || '' },
             mobile:window.CmsRemoteModel?.snapshot(),
             status: '音声はPCから出ます。スマホはリモコンです。' };
@@ -138,6 +142,7 @@
     async function dispatch(payload, shownRevision) {
         if (!payload || typeof payload !== 'object') throw new Error('操作形式が不正です');
         if (payload.kind==='action') {
+            if (payload.action==='presentation') { mirrorUntil=payload.args?.legacy===true ? Date.now()+60000 : 0;return; }
             const context=payload.context;
             if (context && ['play','next','previous','seek'].includes(payload.action)) {
                 const current=window.CmsWebPlayer?.getRemoteState?.();
@@ -212,7 +217,7 @@
             return data;
         } finally {clearTimeout(timeout);}
     }
-    function schedule() { dirty = true; if (!timer) timer = setTimeout(()=>{timer=0;void publish();},400); }
+    function schedule() { dirty = true; if (!timer) timer = setTimeout(()=>{timer=0;void publish();},1000); }
     async function publish(force = false) {
         if (!hostToken) return;
         if(publishing){dirty=true;await new Promise(resolve=>publicationWaiters.push(resolve));if(force)return publish(true);return;}
@@ -225,9 +230,19 @@
                 // The relay may deliver this snapshot and a fast reply before
                 // fetch resolves. Commit the local revision before publishing.
                 revision = next;
-                await post('host/state',{revision:next,snapshot:{...snapshot,revision:next}});
+                const player=snapshot.mobile?.player;
+                const structure=player ? JSON.stringify({bodyClass:snapshot.bodyClass,bodyStyle:snapshot.bodyStyle,css:snapshot.css,styles:snapshot.styles,mobile:{...snapshot.mobile,player:{...player,time:0,duration:0,volume:0,intent:'',mediaState:'',notice:''}}}) : '';
+                // The HTML mirror includes a changing progress clock. Keep the
+                // native player live with a small patch, and refresh the full
+                // HTML mirror periodically for PC-layout clients.
+                const progressOnly=!force && structure && structure===previousStructure && Date.now()-lastFullStateAt<30000;
+                if(progressOnly){
+                    const patch={time:Number(player.time)||0,duration:Number(player.duration)||0,volume:Number(player.volume)||0,intent:String(player.intent||''),mediaState:String(player.mediaState||''),notice:String(player.notice||'')};
+                    try{await post('host/patch',{revision:next,player:patch});}
+                    catch(_){await post('host/state',{revision:next,snapshot:{...snapshot,revision:next}});lastFullStateAt=Date.now();}
+                }else {await post('host/state',{revision:next,snapshot:{...snapshot,revision:next}});lastFullStateAt=Date.now();}
                 if(hostToken!==publishingToken)return;
-                previousSnapshot = content;
+                previousSnapshot = content;previousStructure=structure;
             }
             return true;
         } catch (error) { status(error.message);return false; }
@@ -319,7 +334,7 @@
         const button=document.getElementById('cms-remote-start');button.disabled=true;
         try {
             let preferred=''; try { const info=publicHost?await extensionRequest('info'):await fetch('/remote-api/info',{cache:'no-store'}).then(response=>response.json());let saved='';try{saved=localStorage.getItem('cms_remote_address_v1')||'';}catch(_){}preferred=chooseAddress(info,saved); }catch(error) {if(publicHost)throw error;}
-            const data=await post('host/open',{...(preferred?{advertiseAddress:preferred}:{}),...(publicHost?{transport:'poll'}:{})}); hostToken=data.hostToken;session=data;handled.clear();nodeKeys=new WeakMap();controls.clear();revision=0;previousSnapshot='';showInvite(data);
+            const data=await post('host/open',{...(preferred?{advertiseAddress:preferred}:{}),...(publicHost?{transport:'poll'}:{})}); hostToken=data.hostToken;session=data;handled.clear();nodeKeys=new WeakMap();controls.clear();revision=0;previousSnapshot='';previousStructure='';lastFullStateAt=0;showInvite(data);
             await window.CmsRemoteModel?.refresh();
             observer=new MutationObserver(changes=>{if(changes.some(change=>!change.target.closest?.('[data-cms-remote-private]')))schedule();});
             observer.observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});

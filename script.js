@@ -12,7 +12,7 @@ const defaultSettings = {
     recommendationEnabled: true, recommendationLaunchBehavior: 'panel', recommendationLaunchScope: 'library', recommendationProfile: 'standard', recommendationLength: 20, recommendationMode: 'smartRandom', recommendationConfirmBeforePlay: true, recommendationExcludedTags: [], recommendationExcludedFolders: [],
     windowMode: false, windowPositions: {}, windowStates: {}, windowColorsLinked: true,
     windowPanelColor: '#000000', windowPanelAlpha: 55, windowTitleColor: '#1f4f8f', windowTitleAlpha: 100,
-    defaultSortOrder: 'custom', useFirebase: false, resumeLastPlayback: true, desktopPanelHeights: {}
+    defaultSortOrder: 'newest', useFirebase: false, resumeLastPlayback: true, desktopPanelHeights: {}
 };
 const MOBILE_LAYOUT_MAX = 900;
 const TABLET_LAYOUT_MAX = 1100;
@@ -23,7 +23,7 @@ let folderSettings = [];
 let folderSettingsByName = new Map();
 let musicLibrary =[];
 let currentFolderId = null;
-let currentSortOrder = 'custom';
+let currentSortOrder = 'newest';
 let currentSearchQuery = "";
 let excludeNico = false;
 let currentVocaloidGroup = null;
@@ -432,7 +432,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     trackListEl.setAttribute('aria-label', '動画一覧');
     loadSettings();
     setupSystemPreferenceListeners();
-    currentSortOrder = appSettings.defaultSortOrder || 'custom';
+    currentSortOrder = appSettings.defaultSortOrder || 'newest';
     document.getElementById('widget-sort-select').value = currentSortOrder;
     document.getElementById('vocaloid-group-mode').value = normalizeVocaloidGroupMode(appSettings.vocaloidGroupMode);
     
@@ -685,7 +685,7 @@ function resolveSavedPlaybackWithFallback(saved) {
 
 function restoreViewStateFromSession(saved) {
     if (!saved || appSettings.resumeLastPlayback === false) return;
-    if (saved.sortOrder) currentSortOrder = saved.sortOrder;
+    // The configured startup order takes precedence over the last session's temporary sort.
     currentSearchQuery = saved.searchQuery || "";
     excludeNico = Boolean(saved.excludeNico);
     const sortSelect = document.getElementById('widget-sort-select'); if (sortSelect) sortSelect.value = currentSortOrder;
@@ -1509,7 +1509,7 @@ function setupSettingsModal() {
         document.getElementById('set-bg-position').value = appSettings.bgPosition; document.getElementById('set-bg-size').value = appSettings.bgSize;
         document.getElementById('set-opacity').value = appSettings.bgOpacity; document.getElementById('op-val').textContent = appSettings.bgOpacity;
         document.getElementById('set-nico-boost').value = appSettings.nicoBoost || 1.0; document.getElementById('boost-val').textContent = parseFloat(appSettings.nicoBoost || 1.0).toFixed(1);
-        document.getElementById('set-default-sort').value = appSettings.defaultSortOrder || 'custom';
+        document.getElementById('set-default-sort').value = appSettings.defaultSortOrder || 'newest';
         
         document.getElementById('set-performance-mode').checked = appSettings.performanceMode; document.getElementById('set-data-saver').checked = appSettings.dataSaverMode;
         document.getElementById('set-music-mode').checked = Boolean(appSettings.musicMode);
@@ -1760,7 +1760,7 @@ function processImportData(data, { restoreSettings = false } = {}) {
         const known = Object.fromEntries(Object.keys(defaultSettings).filter(key => Object.hasOwn(data.webSettings, key)).map(key => [key, data.webSettings[key]]));
         appSettings = CmsStatePolicy.mergeSettings(defaultSettings, appSettings, known, true);
         saveSettings();
-        currentSortOrder = appSettings.defaultSortOrder || 'custom';
+        currentSortOrder = appSettings.defaultSortOrder || 'newest';
         updateLayoutMode();
         applyThemeSettings();
     }
@@ -1827,7 +1827,8 @@ window.CmsWebPlayer = {
     },
     remotePlayback(action, args = {}) {
         let operation;
-        if (action === 'play') { if (!currentPlayingItem) throw new Error('先に曲を選んでください。'); togglePlay(args.playing); }
+        if (action === 'sort') { handleSortChange({target:{value:args.sort}}); }
+        else if (action === 'play') { if (!currentPlayingItem) throw new Error('先に曲を選んでください。'); togglePlay(args.playing); }
         else if (action === 'next') operation = playNextVideo();
         else if (action === 'previous') operation = playPrevVideo();
         else if (action === 'seek') { const duration = getPlaybackClock().duration; if (!duration) throw new Error('再生時間を取得できません。'); const seconds = duration * args.ratio; if (currentPlayingItem?.site === 'niconico') requestNicoSeek(seconds); else ytPlayer?.seekTo(seconds, true); }
@@ -3245,7 +3246,7 @@ function handleSearch(e) {
         saveCurrentSession({ force: true });
     }, 120);
 }
-function handleSortChange(e) { currentSortOrder = e.target.value; buildLibrary(); selectFolder(currentFolderId || musicLibrary[0]?.id); saveCurrentSession({ force: true }); }
+function handleSortChange(e) { currentSortOrder = e.target.value; appSettings.defaultSortOrder = currentSortOrder; saveSettings(); buildLibrary(); selectFolder(currentFolderId || musicLibrary[0]?.id); saveCurrentSession({ force: true }); }
 function handleNicoFilterChange(e) { excludeNico = e.target.checked; buildLibrary(); renderFolders(); selectFolder(currentFolderId || musicLibrary[0]?.id); saveCurrentSession({ force: true }); }
 
 function setupPlayerControls() {

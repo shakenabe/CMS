@@ -54,9 +54,10 @@
         await adapter().play(songs, context, active); await refresh();
     }
     async function dispatch(action, args) {
-        if (['play','next','previous','seek','volume','lock','track'].includes(action)) {
-            const specs = {play:['playing'],next:[],previous:[],seek:['ratio'],volume:['volume'],lock:['locked'],track:['contentKey','folderId','sort','queueId','queueRevision','queueItemId']};
+        if (['play','next','previous','seek','volume','lock','track','sort'].includes(action)) {
+            const specs = {sort:['sort'],play:['playing'],next:[],previous:[],seek:['ratio'],volume:['volume'],lock:['locked'],track:['contentKey','folderId','sort','queueId','queueRevision','queueItemId']};
             requireFields(args,specs[action]);
+            if(action==='sort' && !['custom','newest','oldest','title_asc','title_desc','playCount_desc','recommended','updated','artist'].includes(args.sort))throw new Error('並び順を選び直してください。');
             if (action==='play' && typeof args.playing!=='boolean' || action==='lock' && typeof args.locked!=='boolean'
                 || action==='seek' && (!Number.isFinite(args.ratio)||args.ratio<0||args.ratio>1)
                 || action==='volume' && (!Number.isFinite(args.volume)||args.volume<0||args.volume>100)) throw new Error('操作値が範囲外です。');
