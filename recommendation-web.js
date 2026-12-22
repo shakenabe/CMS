@@ -13,10 +13,16 @@
       const records = window.CmsWebPlayer.getRecords();
       if (!records.length) throw new Error('先にライブラリを読み込んでください。');
       const data = await store().ensure(records);
-      return { records, history: data.history, preferences: store().preferences(data), migration: data.migration,
+      return { smartModesV3:JSON.parse(localStorage.getItem('cmsSmart3:'+store().namespace())||'null'), records, history: data.history, preferences: store().preferences(data), migration: data.migration,
         folders: data.folders.filter(folder => !folder.deleted && !folder.purged), deletedFolders: data.folders.filter(folder => folder.deleted && !folder.purged), currentContentKey: CMSRecommendationEngine.normalizeContentKey(window.CmsWebPlayer.getCurrentItem()),
         activeQueue:window.CmsWebPlayer.getActiveRecommendationQueue(),
         sessionRecentContentKeys: data.sessionRecentContentKeys, historyLimit: 2000 };
+    },
+    owner:()=>store().namespace(),
+    saveModes:(_,owner)=>{if(owner.startsWith('user:'))window.CmsWebFirebase?.scheduleRecommendationSync?.()},
+    async replaceSmartTail(items,queue,id){
+      const active=window.CmsWebPlayer.replaceSmartTail(items,queue,id);
+      if(active)await store().setActiveQueue(active);
     },
     preference: (key, field, value) => store().setPreference(key, field, value),
     saveQueue: queue => store().saveQueue(queue),

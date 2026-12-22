@@ -35,6 +35,7 @@ let playbackIntent = 'stopped';
 let playbackMediaState = 'idle';
 let currentPlayingItem = null;
 let currentPlaybackContext = null;
+let restoringRankedSession = null;
 let recommendationAttempt = null;
 let recommendationLoadSerial = 0;
 let completionInFlight = false;
@@ -74,6 +75,7 @@ let marqueeUpdateTimer = 0;
 let marqueeResizeObserver = null;
 let marqueeUpdateGeneration = 0;
 let statsHistoryPlaylist = [];
+let statsTopPlaylist = [];
 let latestStatsHistoryData = { events: [], source: 'library', days: 90 };
 let analysisExportDirectoryHandle = null;
 let analysisExportWriteInProgress = false;
@@ -261,13 +263,16 @@ function armPlaybackWatchdog(force = false) {
 async function completeWebPlayback(reason, token = playbackWatchdogToken) {
     if (!currentPlayingItem || token !== playbackWatchdogToken || isTransitioning || completionInFlight) return;
     const completed = currentPlayingItem;
+    const serial = recommendationLoadSerial;
     const attempt = recommendationAttempt;
     completionInFlight = true;
     try {
     sampleWebListening();
     const uncertain=/deadline|timeout|unreachable/i.test(reason);
-    if(uncertain) await markPlaybackPartial(completed,attempt); else await markPlaybackCompleted(completed, attempt);
-    if (token !== playbackWatchdogToken) return;
+    try {
+        if(uncertain) await markPlaybackPartial(completed,attempt); else await markPlaybackCompleted(completed, attempt);
+    } catch (error) { console.warn('[playback] history not saved', error); }
+    if (serial !== recommendationLoadSerial || token !== playbackWatchdogToken || completed !== currentPlayingItem) return;
     cancelPlaybackWatchdog();
     stopProgressTimer();
     if (currentPlayingItem.site === 'niconico') nicoEndedFlag = true;
@@ -593,12 +598,16 @@ function saveCurrentSession(extra = {}) {
     const folderId = extra.folderId || currentPlaybackContext?.folderId || currentFolderId || '__all';
     const itemIndex = item ? currentRenderSongs.findIndex(song => isSameMediaItem(song, item)) : -1;
     const playlistIndex = item ? currentPlaylist.findIndex(song => CmsStatePolicy.sameQueueItem(song, item)) : -1;
-    localStorage.setItem(CMS_PLAYER_SESSION_KEY, JSON.stringify({
+    // Never persist the previous song with the identity of a new in-flight queue.
+    if (item && currentPlaybackContext?.queueId && playlistIndex < 0) return;
+    const session = {
         folderId,
         targetFolderId: currentFolderId || folderId,
         playbackContext: currentPlaybackContext,
         recommendationAttempt,
-        activeRecommendationQueue,
+        activeRecommendationQueue: compactRecommendation(activeRecommendationQueue),
+        rankedItems: currentPlaybackContext?.sortOrder === 'recommended' && !currentPlaybackContext.finite
+            ? currentPlaylist.map(song => [song.id,window.CMSRecommendationEngine.normalizeContentKey(song)]) : null,
         finiteItems: currentPlaybackContext?.finite ? currentPlaylist.map(item => ({ id: item.id, contentKey: window.CMSRecommendationEngine.normalizeContentKey(item), _cmsPlayContext: item._cmsPlayContext || null, _cmsQueueId: item._cmsQueueId, _cmsQueueItemId: item._cmsQueueItemId })) : null,
         queueItemId: item?._cmsQueueItemId || null,
         itemId: item?.id || null,
@@ -606,7 +615,7 @@ function saveCurrentSession(extra = {}) {
         site: item?.site || null,
         index: playlistIndex >= 0 ? playlistIndex : currentIndex,
         renderIndex: itemIndex,
-        currentTime: extra.currentTime ?? 0,
+        currentTime: extra.currentTime ?? (item ? getPlaybackClock().currentTime : 0),
         playbackIntent,
         playbackMediaState,
         playbackExpectedEndAt,
@@ -615,7 +624,16 @@ function saveCurrentSession(extra = {}) {
         searchQuery: currentSearchQuery,
         excludeNico,
         updatedAt: now
-    }));
+    };
+    try { localStorage.setItem(CMS_PLAYER_SESSION_KEY, JSON.stringify(session)); }
+    catch (error) { console.warn('[playback] session storage unavailable', error); }
+}
+
+function compactRecommendation(queue) {
+    if (!queue) return null;
+    // Full diagnostics and candidate snapshots already live in the recommendation store.
+    const {inputSnapshot, diagnostics, ...summary} = queue;
+    return summary;
 }
 
 function savePlaybackState(extra = {}) {
@@ -643,7 +661,7 @@ function findSongIndex(songs, saved) {
         const byUrl = songs.findIndex(song => song.url === saved.url);
         if (byUrl >= 0) return byUrl;
     }
-    if (Number.isInteger(saved.index) && saved.index >= 0 && saved.index < songs.length) return saved.index;
+    if (!saved.itemId && !saved.url && Number.isInteger(saved.index) && saved.index >= 0 && saved.index < songs.length) return saved.index;
     return -1;
 }
 
@@ -684,6 +702,7 @@ function resolveSavedPlaybackWithFallback(saved) {
 }
 
 function restoreViewStateFromSession(saved) {
+    restoringRankedSession = saved;
     if (!saved || appSettings.resumeLastPlayback === false) return;
     // The configured startup order takes precedence over the last session's temporary sort.
     currentSearchQuery = saved.searchQuery || "";
@@ -696,7 +715,9 @@ function restoreViewStateFromSession(saved) {
 function seekSavedPlaybackTime(saved) {
     const time = Number(saved?.currentTime) || 0;
     if (time <= 3) return;
+    const serial = recommendationLoadSerial;
     setTimeout(() => {
+        if (serial !== recommendationLoadSerial || !currentPlayingItem || !isSameMediaItem(currentPlayingItem,{id:saved.itemId,url:saved.url})) return;
         if (currentPlayingItem?.site === 'youtube' && ytPlayer?.seekTo) ytPlayer.seekTo(time, true);
         else if (currentPlayingItem?.site === 'niconico') requestNicoSeek(time);
     }, 1800);
@@ -1925,6 +1946,46 @@ window.CmsWebPlayer = {
         activeRecommendationQueue=queue || null;
         startPlaylist(items,0,context);
     },
+    replaceSmartTail(items, queue, expectedQueueId) {
+        const head = activeRecommendationQueue, context = currentPlaybackContext;
+        if (isTransitioning || !head?.smartModeId || head.queueId !== expectedQueueId || !context?.finite ||
+            context.source !== 'smartRandom' || !queue?.smartModeId ||
+            !CmsStatePolicy.sameQueueItem(currentPlayingItem,currentPlaylist[currentIndex])) return null;
+        const keyOf = song => window.CMSRecommendationEngine.normalizeContentKey(song);
+        const retained = currentPlaylist.filter((song,i) => i<=currentIndex || song._cmsPlayContext?.source==='manual' ||
+            song._cmsPlayContext?.pinned || song.pinned || song._cmsManual);
+        const seen = new Set(retained.map(keyOf));
+        const refs = new Map(queue.items.map(row => [row.contentKey,row]));
+        const oldRefs = new Map(head.items.map(row => [row.contentKey,row]));
+        const added = [];
+        for (const song of items) {
+            const key = keyOf(song);
+            if (seen.has(key) || !refs.has(key)) continue;
+            seen.add(key);
+            const ref=refs.get(key);
+            added.push({...song,_cmsPlayContext:{source:queue.mode,originMode:queue.mode,queueId:queue.queueId,
+                originQueueId:queue.queueId,originProfile:queue.profile,originEngineVersion:ref.originEngineVersion,
+                originConfigVersion:ref.originConfigVersion},_cmsQueueId:context.queueId,
+                _cmsQueueItemId:CmsStatePolicy.createIdentity('item')});
+        }
+        const merged = retained.concat(added);
+        const mergedRefs = merged.map((song,index) => {
+            const key = keyOf(song);
+            const ref = index<retained.length ? oldRefs.get(key) : refs.get(key);
+            return {...(ref || {contentKey:key,recordId:song.id,title:song.title,url:song.url}),orderIndex:index};
+        });
+        currentPlaylist = merged;
+        context.queueRevision++;
+        context.recommendationQueueId=queue.queueId;
+        activeRecommendationQueue={...queue,items:mergedRefs,actualLength:merged.length,
+            queueRevision:1,segments:[{generationQueueId:head.queueId,start:0,length:retained.length},
+                {generationQueueId:queue.queueId,start:retained.length,length:added.length}]};
+        refreshPlaybackQueueFolder();
+        updateActiveTrackUI({ensureVisible:false});
+        window.dispatchEvent(new Event('cms-state-change'));
+        saveCurrentSession({force:true});
+        return activeRecommendationQueue;
+    },
     appendRecommendation(items, queue, expected) {
         const head=activeRecommendationQueue;
         if (!head || head.queueId!==expected.queueId || head.queueRevision!==expected.queueRevision || head.mode!==queue.mode || currentPlaybackContext?.source!==head.mode)
@@ -1977,7 +2038,7 @@ function startPlaybackFromCurrentLibrary() {
     if (!f?.songs?.length) return false;
     const index = restored ? restored.index : 0;
     if (f.id && f.id !== currentFolderId) selectFolder(f.id, { preserveScroll: true, skipSave: true });
-    startPlaylist(f.songs, Math.min(Math.max(index, 0), f.songs.length - 1), { folderId: f.id, source: 'unknown', restoredAttempt: saved?.recommendationAttempt });
+    startPlaylist(f.songs, Math.min(Math.max(index, 0), f.songs.length - 1), { folderId: f.id, sortOrder:currentSortOrder, source: 'unknown', restoredAttempt: saved?.recommendationAttempt });
     if (saved?.currentTime) saveCurrentSession({ force: true, currentTime: Number(saved.currentTime) || 0 });
     seekSavedPlaybackTime(saved);
     return true;
@@ -2070,12 +2131,16 @@ function buildLibrary() {
 function sortSongs(songs, folderId) {
     if (currentSortOrder === 'recommended' && libraryRecommendationRanks) {
         const ranked = [...songs].sort((a,b)=>(libraryRecommendationRanks.get(a)??Infinity)-(libraryRecommendationRanks.get(b)??Infinity));
-        if (!folderId || currentPlaybackContext?.folderId !== folderId || currentPlaybackContext.sortOrder !== 'recommended') return ranked;
+        if (!folderId) return ranked;
+        const saved = !currentPlayingItem && appSettings.resumeLastPlayback ? restoringRankedSession : null;
+        const live = currentPlaybackContext?.folderId===folderId && currentPlaybackContext.sortOrder==='recommended';
+        if (!live && !(saved?.folderId===folderId && Array.isArray(saved.rankedItems))) return ranked;
         // Keep the viewed folder in the same order as its active playback queue.
         // Newly added records follow the queued tracks in their calculated order.
         const key = item => JSON.stringify([item.id ?? null, window.CMSRecommendationEngine.normalizeContentKey(item)]);
         const ranks = new Map();
-        currentPlaylist.forEach((item, index) => { const id = key(item); if (!ranks.has(id)) ranks.set(id, index); });
+        if (live) currentPlaylist.forEach((item, index) => { const id = key(item); if (!ranks.has(id)) ranks.set(id, index); });
+        else saved.rankedItems.forEach((pair,index)=>ranks.set(JSON.stringify(pair),index));
         return ranked.sort((a,b)=>(ranks.get(key(a))??Infinity)-(ranks.get(key(b))??Infinity));
     }
     return[...songs].sort((a, b) => { const sf = (s) => s || ""; switch (currentSortOrder) { case 'title_asc': return sf(a.title).localeCompare(sf(b.title)); case 'title_desc': return sf(b.title).localeCompare(sf(a.title)); case 'newest': return b.safeDate - a.safeDate; case 'oldest': return a.safeDate - b.safeDate; case 'playCount_desc': return b.safePlayCount - a.safePlayCount; case 'custom': default: return a.originalIndex - b.originalIndex; } });
@@ -2415,12 +2480,13 @@ function renderStatsHeatmap(history) {
 function renderStatsTopList(items) {
     const target = document.getElementById('stats-top-list');
     if (!target) return;
-    target.innerHTML = (items || []).length ? items.map((item, index) => `
-        <div class="stats-top-row">
+    statsTopPlaylist = (items || []).filter(item=>item.url);
+    target.innerHTML = statsTopPlaylist.length ? statsTopPlaylist.map((item, index) => `
+        <button type="button" class="stats-top-row" data-top-play-index="${index}" aria-label="${escapeHTML(item.title || '無題')}をランキング順で再生">
             <span class="stats-top-rank">${index + 1}</span>
             <span class="stats-top-copy"><strong title="${escapeHTML(item.title || '無題')}">${escapeHTML(item.title || '無題')}</strong><small title="${escapeHTML(getStatsChannel(item))}">${escapeHTML(getStatsChannel(item))}</small></span>
             <em>${Math.max(0, Number(item.playCount) || 0).toLocaleString('ja-JP')}回</em>
-        </div>`).join('') : '<p class="stats-empty">再生統計はまだありません</p>';
+        </button>`).join('') : '<p class="stats-empty">再生統計はまだありません</p>';
 }
 
 function renderStats(historyData = { events: [], source: 'library', days: 90 }) {
@@ -2709,13 +2775,21 @@ function setupStatsModal() {
     document.getElementById('btn-settings-export-analysis-json')?.addEventListener('click', downloadAnalysisJSON);
     document.getElementById('btn-set-analysis-export-folder')?.addEventListener('click', chooseAnalysisExportFolder);
     initializeAnalysisExport();
+    document.getElementById('stats-top-list')?.addEventListener('click',event=>{
+        const row=event.target.closest('[data-top-play-index]');
+        if(!row)return;
+        const index=Number(row.dataset.topPlayIndex);
+        if(!statsTopPlaylist[index])return;
+        close();
+        startPlaylist(statsTopPlaylist,index,{finite:true,source:'history'});
+    });
     document.getElementById('stats-recent-list')?.addEventListener('click', event => {
         const row = event.target.closest('[data-history-play-index]');
         if (!row || row.disabled) return;
         const index = Number(row.dataset.historyPlayIndex);
         if (!Number.isInteger(index) || index < 0 || index >= statsHistoryPlaylist.length) return;
         close();
-        startPlaylist(statsHistoryPlaylist, index, { folderId: '__history', source: 'history' });
+        startPlaylist(statsHistoryPlaylist, index, { finite:true, source: 'history' });
         window.CmsUI?.notify('再生履歴の並び順で再生を開始しました。', { type: 'success', title: '履歴から再生' });
     });
     modal?.addEventListener('click', event => { if (event.target === modal) close(); });
@@ -2857,7 +2931,7 @@ function updateActiveTrackUI({ ensureVisible = true } = {}) {
         activeEl.classList.add('active'); activeEl.setAttribute('aria-current', 'true'); activeEl.querySelector('.w-t-idx').classList.add('hidden'); activeEl.querySelector('.w-t-playing-icon').classList.remove('hidden');
         
         if (ensureVisible && canAutoScrollActiveTrack()) setTimeout(() => {
-            if (activeEl.isConnected && (currentPlaybackContext?.folderId === currentFolderId || followsAll) && canAutoScrollActiveTrack()) scrollActiveTrackInList(activeEl);
+            if (activeEl.isConnected && activeEl.classList.contains('active') && (currentPlaybackContext?.folderId === currentFolderId || followsAll) && canAutoScrollActiveTrack()) scrollActiveTrackInList(activeEl);
         }, 100);
     }
 }
@@ -2978,7 +3052,7 @@ function setupUrlAdd() {
         setStatus('動画情報を取得しています...');
         try {
             const info = identifySupportedVideoUrl(input.value);
-            if (allItems.some(item => item.url === info.canonicalUrl || String(item.url || '').includes(info.id))) {
+            if (allItems.some(item => window.CMSRecommendationEngine.normalizeContentKey(item) === window.CMSRecommendationEngine.normalizeContentKey(info.canonicalUrl))) {
                 throw new Error('この動画はすでにCMSへ登録されています。');
             }
             const metadata = await fetchVideoUrlMetadata(info);
@@ -2996,7 +3070,7 @@ function setupUrlAdd() {
                 savedAt: now,
                 duration: 0,
                 playCount: 0,
-                originalIndex: allItems.length,
+                originalIndex: allItems.reduce((max,r)=>Math.max(max,r.originalIndex),-1)+1,
                 safeDate: Date.now(),
                 safePlayCount: 0
             };
@@ -3032,28 +3106,16 @@ function setupUrlAdd() {
 
     // 編集モードとダウンロード
 function toggleEditMode() {
-    if (isEditMode) {
-        if (confirm("編集モードを終了しますか？")) {
-            if (confirm("変更内容をJSONファイルとして保存（ダウンロード）しますか？")) {
-                downloadJSON();
-            }
-            saveEditedLibraryTargets({ cloud: appSettings.useFirebase && confirm("編集結果をFirebaseにも保存しますか？") })
-                .catch(error => console.error('[web-edit] save failed', error));
-            isEditMode = false; selectedItems.clear();
-            document.body.classList.remove('edit-mode');
-            document.getElementById('edit-action-bar').classList.add('hidden');
-            document.getElementById('btn-edit-mode').textContent = "編集";
-            renderTracks(currentRenderSongs);
-        }
-    } else {
-        isEditMode = true; selectedItems.clear(); updateEditBar();
-        document.body.classList.add('edit-mode');
-        document.getElementById('edit-action-bar').classList.remove('hidden');
-        document.getElementById('btn-edit-mode').textContent = "完了";
-        renderTracks(currentRenderSongs);
-    }
+    isEditMode=!isEditMode;
+    selectedItems.clear();
+    document.body.classList.toggle('edit-mode',isEditMode);
+    document.getElementById('edit-action-bar').classList.toggle('hidden',!isEditMode);
+    const control=document.getElementById('btn-edit-mode');
+    control.textContent=isEditMode?'整理を終了':'曲を整理';
+    control.setAttribute('aria-pressed', String(isEditMode));
+    updateEditBar();
+    renderTracks(currentRenderSongs,{preserveScroll:true});
 }
-
 function downloadJSON() {
     const exportData = createLibraryExportPayload();
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(exportData, null, 2));
@@ -3167,12 +3229,12 @@ function createAnalysisExportPayload(historyData = latestStatsHistoryData) {
     };
 }
 
-function createLibraryExportPayload() {
+function createLibraryExportPayload(records=allItems) {
     return {
         schemaVersion: 4,
         version: '4.0',
         exportedAt: new Date().toISOString(),
-        mediaItems: allItems.map(item => {
+        mediaItems: records.map(item => {
             const { originalIndex, safeDate, safePlayCount, ...rest } = item;
             return rest;
         }),
@@ -3194,30 +3256,60 @@ async function saveEditedLibraryTargets({ cloud = false } = {}) {
 }
 
 function setupEditMode() {
-    const editModeButton = document.getElementById('btn-edit-mode');
-    if (!editModeButton) return;
-    editModeButton.onclick = toggleEditMode;
-    document.getElementById('btn-edit-cancel').onclick = toggleEditMode;
-
-    document.getElementById('btn-edit-delete').onclick = () => {
-        if (selectedItems.size === 0) return;
-        if (confirm(`${selectedItems.size}件のアイテムを削除しますか？`)) {
-            allItems.forEach(item => { if (selectedItems.has(item.originalIndex)) pendingLibraryDeletedIds.add(item.id); });
-            allItems = allItems.filter(item => !selectedItems.has(item.originalIndex));
-            selectedItems.clear(); buildLibrary(); selectFolder(currentFolderId || '__all');
-        }
-    };
-
-    document.getElementById('btn-edit-move').onclick = () => {
-        if (selectedItems.size === 0) return;
-        const targetFolder = document.getElementById('edit-folder-target').value;
-        if (!targetFolder) return alert('移動先フォルダを選択してください');
-        allItems.forEach(item => { if (selectedItems.has(item.originalIndex)) { item.folder = targetFolder; item.folders = [targetFolder]; } });
-        selectedItems.clear(); buildLibrary(); selectFolder(currentFolderId || '__all'); alert('移動しました');
-    };
+    const button = id => document.getElementById(id);
+    if (!button('btn-edit-mode')) return;
+    button('library-add-url').onclick=()=>button('btn-add-video-url')?.click();
+    button('btn-edit-mode').onclick=toggleEditMode;
+    button('btn-edit-cancel').onclick=toggleEditMode;
+    let busy = false;
+    async function apply(operation) {
+        if (!isEditMode || busy || !selectedItems.size) return;
+        const source = currentFolderId, target=button('edit-folder-target').value;
+        const remove=operation==='delete',move=operation==='move';
+        const selected = allItems.filter(item=>selectedItems.has(item.originalIndex));
+        if (!selected.length || selected.length!==selectedItems.size || source===PLAYBACK_QUEUE_FOLDER_ID)
+            return alert('通常のライブラリで対象曲を選び直してください。');
+        if (!remove && !target) return alert('整理先を選択してください。');
+        if (move && (isVirtualLibraryFolderId(source) || source===target))
+            return alert('移動元のフォルダを開いて別の整理先を指定してください。');
+        const message=remove?'全フォルダから曲の登録を削除します。':move?'「'+source+'」から「'+target+'」に移動し、他の所属は残します。':'「'+target+'」にも追加します。';
+        if(!confirm(selected.length+'件 · '+message+'\n'+selected.slice(0,4).map(item=>item.title).join('\n')+(selected.length>4?'\n…':'')))return;
+        const cloud=appSettings.useFirebase && confirm('この編集をFirebaseにも反映しますか？ キャンセルで端末だけに保存します。');
+        const previous=allItems;
+        const edited=allItems.flatMap(item=>{
+            if(!selectedItems.has(item.originalIndex))return [item];
+            if(remove)return [];
+            const names=item.folders?.length?item.folders:[item.folder||'Manual'];
+            const folders=[...new Set([...names.filter(name=>!move||name!==source),target])];
+            return [{...item, folders, folder:folders[0]}];
+        });
+        busy=true;
+        try{
+            const payload=createLibraryExportPayload(edited);
+            if(cloud) {
+                if(!window.CmsWebFirebase?.saveLibrary)throw Error('クラウド接続を確認してください。');
+                await window.CmsWebFirebase.saveLibrary({...payload,deletedIds:remove?selected.map(r=>r.id):[]});
+            }else{
+                if(!window.CmsWebFirebase?.cacheImportedData)throw Error('端末の保存領域を確認してください。');
+                await window.CmsWebFirebase.cacheImportedData(payload);
+            }
+            if(allItems!==previous)return alert('読み込み中にライブラリが変わりました。再読み込みして確認してください。');
+            allItems=edited;
+            selectedItems.clear();buildLibrary();renderFolders();
+            selectFolder(musicLibrary.some(f=>f.id===source)?source:'__all',{preserveScroll:true});
+            window.CmsUI?.notify?.(selected.length+'件を'+(cloud?'クラウド':'この端末')+'に保存しました。',{type:'success'});
+        }catch(err){alert('編集を保存できませんでした。'+err.message)}
+        finally{busy=false}
+    }
+    for(const action of ['move','copy','delete'])button('btn-edit-'+action).onclick=()=>apply(action);
 }
 function updateEditBar() {
     const editCount = document.getElementById('edit-count');
+    if(isEditMode) {
+        const ordinary = !isVirtualLibraryFolderId(currentFolderId);
+        for(const action of ['copy','move','delete'])document.getElementById('btn-edit-'+action).disabled=
+            !selectedItems.size || currentFolderId===PLAYBACK_QUEUE_FOLDER_ID || (action==='move'&&!ordinary);
+    }
     if (editCount) editCount.textContent = `${selectedItems.size}件`;
 }
 function populateEditFolders() {
@@ -3388,9 +3480,7 @@ function movePlaylist(offset) {
     }
     if (!currentPlaybackContext?.finite) currentPlaybackContext = { ...currentPlaybackContext, source: 'sequential' };
     cancelPlaybackWatchdog(); playbackIntent = 'playing'; playbackMediaState = 'loading'; isTransitioning = true;
-    setTimeout(() => { isTransitioning = false; }, 1000);
-    currentIndex = (next + currentPlaylist.length) % currentPlaylist.length;
-    return loadVideo(currentIndex);
+    return loadVideo((next + currentPlaylist.length) % currentPlaylist.length);
 }
 function playNextVideo() { return movePlaylist(1); }
 function playPrevVideo() { return movePlaylist(-1); }
@@ -3462,7 +3552,10 @@ function waitForNicoPlayback(serial, message) {
 function createYouTubePlayer(vId, serial = recommendationLoadSerial) {
     if (serial !== recommendationLoadSerial) return;
     if (window.YT && window.YT.Player) {
-        ytPlayer = new YT.Player('yt-player-mount', { height: '100%', width: '100%', videoId: vId, playerVars: { 'playsinline': 1, 'autoplay': 1, 'rel': 0 }, events: { 'onReady': (e) => { if(appSettings.dataSaverMode && typeof e.target.setPlaybackQuality === 'function') e.target.setPlaybackQuality('tiny'); playbackIntent = 'playing'; playbackMediaState = 'loading'; isPlaying = true; try { e.target.playVideo(); } catch (_) {} updatePlayPauseIcon(); applyVolume(); startProgressTimer(); startSilentAudio(); schedulePlaybackRecovery(); armPlaybackWatchdog(true); }, 'onStateChange': onPlayerStateChange, 'onPlaybackRateChange': () => armPlaybackWatchdog(true), 'onError': () => schedulePlaybackErrorSkip(5000) } });
+        const active = callback => event => {
+            if (serial === recommendationLoadSerial && (!event?.target || event.target===ytPlayer)) callback(event);
+        };
+        ytPlayer = new YT.Player('yt-player-mount', { height: '100%', width: '100%', videoId: vId, playerVars: { 'playsinline': 1, 'autoplay': 1, 'rel': 0 }, events: { 'onReady': active((e) => { if(appSettings.dataSaverMode && typeof e.target.setPlaybackQuality === 'function') e.target.setPlaybackQuality('tiny'); playbackIntent = 'playing'; playbackMediaState = 'loading'; isPlaying = true; try { e.target.playVideo(); } catch (_) {} updatePlayPauseIcon(); applyVolume(); startProgressTimer(); startSilentAudio(); schedulePlaybackRecovery(); armPlaybackWatchdog(true); }), 'onStateChange': active(onPlayerStateChange), 'onPlaybackRateChange': active(() => armPlaybackWatchdog(true)), 'onError': active(() => schedulePlaybackErrorSkip(5000)) } });
     } else setTimeout(() => createYouTubePlayer(vId, serial), 1000);
 }
 function onPlayerStateChange(e) {
@@ -3504,8 +3597,13 @@ function onPlayerStateChange(e) {
 async function loadVideo(idx) {
     if (idx < 0 || idx >= currentPlaylist.length) return;
     const serial = ++recommendationLoadSerial;
+    cancelPlaybackWatchdog();
+    playbackWatchdogToken='';
+    clearTimeout(playbackErrorSkipTimer);
+    clearTimeout(nicoReadinessTimer);
+    isTransitioning=true;
     sampleWebListening();
-    await markPlaybackPartial();
+    try { await markPlaybackPartial(); } catch(error) { console.warn('[playback] partial history not saved',error); }
     if(serial !== recommendationLoadSerial)return;
     let selected = currentPlaylist[idx];
     const selectedContext = { ...(selected._cmsPlayContext || currentPlaybackContext || {source:'unknown'}) };
@@ -3518,7 +3616,7 @@ async function loadVideo(idx) {
         if (!fresh) {
             currentIndex=idx;
             if (idx+1<currentPlaylist.length) return loadVideo(idx+1);
-            movePlaylist(1); return;
+            isTransitioning=false; movePlaylist(1); return;
         }
         selected={...fresh,_cmsPlayContext:selected._cmsPlayContext || null,_cmsQueueId:selected._cmsQueueId,_cmsQueueItemId:selected._cmsQueueItemId};
         currentPlaylist[idx]=selected;
@@ -3547,8 +3645,9 @@ async function loadVideo(idx) {
     const c = document.getElementById('player-container');
     if (currentPlayingItem.site === 'youtube') {
         const vId = getYouTubeId(currentPlayingItem.url);
-        if (c.querySelector('#nico-player') || c.querySelector('iframe')) { c.innerHTML = '<div id="yt-player-mount"></div>'; ytPlayer = null; }
-        if (!ytPlayer) { c.innerHTML = '<div id="yt-player-mount"></div>'; createYouTubePlayer(vId); } else { if (typeof ytPlayer.loadVideoById === 'function') ytPlayer.loadVideoById(vId); else { c.innerHTML = '<div id="yt-player-mount"></div>'; createYouTubePlayer(vId); } }
+        if(ytPlayer){try{ytPlayer.destroy();}catch(_){} ytPlayer=null;}
+        c.innerHTML = '<div id="yt-player-mount"></div>';
+        createYouTubePlayer(vId,serial);
     } else {
         if (ytPlayer) { try { ytPlayer.destroy(); } catch(e){} ytPlayer = null; }
         c.innerHTML = ''; 
@@ -3571,6 +3670,7 @@ async function loadVideo(idx) {
 }
 
 function handleNicoMessage(e) {
+    if(isTransitioning)return;
     if (currentPlayingItem?.site !== 'niconico' || !window.CmsNicoPlayback.messageMatches(e, document.getElementById('nico-player'))) return;
     const ev = e.data.eventName; const d = e.data.data;
     nicoLastEvent = ev.slice(0, 80);

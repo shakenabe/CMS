@@ -118,7 +118,7 @@
             status: '音声はPCから出ます。スマホはリモコンです。' };
         // Keep the relay's 2 MiB boundary even with large inline artwork/catalogs.
         const bytes=()=>new TextEncoder().encode(JSON.stringify(snapshot)).length;
-        if(bytes()>1900000){snapshot.html='<p>旧PC表示はデータ量が多いため省略しました。上部のA1表示をご利用ください。</p>';snapshot.styles='';snapshot.bodyStyle='';}
+        if(bytes()>1900000){snapshot.html='';snapshot.mirrorOmitted=true;snapshot.styles='';snapshot.bodyStyle='';}
         while(snapshot.mobile && bytes()>1900000 && (snapshot.mobile.records.length>1 || snapshot.mobile.player.playlist.length>1)) {
             snapshot.mobile.records=snapshot.mobile.records.slice(0,Math.max(1,Math.floor(snapshot.mobile.records.length/2)));
             snapshot.mobile.player.playlist=snapshot.mobile.player.playlist.slice(0,Math.max(1,Math.floor(snapshot.mobile.player.playlist.length/2)));

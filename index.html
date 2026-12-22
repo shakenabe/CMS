@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="desktop-workspace.css?v=2026103101">
     <link rel="stylesheet" href="remote-host.css?v=2026103101">
     <link rel="stylesheet" href="player-studio.css?v=2026103101">
-    <link rel="stylesheet" href="experience-v3.css?v=2026111101">
+    <link rel="stylesheet" href="experience-v3.css?v=2026122103">
 </head>
 <body class="theme-modern is-pc">
 
@@ -201,6 +201,18 @@
                     </div>
 
                     <div id="recommendation-toolbar-slot" aria-label="おすすめ・スマート選曲"></div>
+                    <div id="library-edit-tools" data-cms-remote-private>
+                        <button id="library-add-url" type="button">＋ URLを追加</button>
+                        <button id="btn-edit-mode" type="button" aria-pressed="false">曲を整理</button>
+                        <div id="edit-action-bar" class="hidden">
+                            <span id="edit-count" aria-live="polite">0件</span>
+                            <select id="edit-folder-target" aria-label="整理先フォルダ"></select>
+                            <button type="button" id="btn-edit-copy">追加</button>
+                            <button type="button" id="btn-edit-move" title="表示中のフォルダだけから外します">移動</button>
+                            <button type="button" id="btn-edit-delete">曲を削除</button>
+                            <button type="button" id="btn-edit-cancel">終了</button>
+                        </div>
+                    </div>
                     <div class="library-lists-container">
                 <div id="widget-track-list-wrapper" class="panel-glass">
                             <div class="pc-track-heading">
@@ -523,23 +535,24 @@
 
     <script src="cms-icons.js?v=2026103101"></script>
     <script src="ui-feedback.js?v=2026090601"></script>
-    <script type="module" src="firebase-web.js?v=2026103101"></script>
+    <script type="module" src="firebase-web.js?v=321"></script>
     <script src="state-policy.js?v=2026103101"></script>
     <script src="ui-runtime.js?v=2026100801"></script>
-    <script src="shared/recommendation-engine.js?v=2026101201"></script>
+    <script src="shared/smart3.js?v=3"></script>
+    <script src="shared/recommendation-engine.js?v=3"></script>
     <script src="recommendation-order.js?v=2026110101"></script>
-    <script src="shared/recommendation-cloud.js?v=2026111003"></script>
+    <script src="shared/recommendation-cloud.js?v=321"></script>
     <script src="recommendation-store-web.js?v=2026111003"></script>
     <script src="shared/nico-playback.js?v=2026101205"></script>
     <script src="shared/listening-history.js?v=2026111003"></script>
-    <script src="script.js?v=2026120302"></script>
-    <script src="recommendation-web.js?v=2026110101"></script>
-    <script src="shared/recommendation-ui.js?v=2026110101"></script>
+    <script src="script.js?v=2026122103"></script>
+    <script src="recommendation-web.js?v=321"></script>
+    <script src="shared/recommendation-ui.js?v=321"></script>
     <script src="desktop-large-ui-v2.js?v=2026100802"></script>
     <script src="redesign.js?v=2026110101"></script>
     <script src="cms-audio-control.js?v=2026120302"></script>
-    <script src="remote-model.js?v=2026120302"></script>
-    <script src="remote-host.js?v=2026120302"></script>
+    <script src="remote-model.js?v=2026122103"></script>
+    <script src="remote-host.js?v=2026122103"></script>
     <script src="player-studio.js?v=2026110901"></script>
     <script src="experience-v3.js?v=2026110101"></script>
     <script src="settings-refinement.js?v=2026111003"></script>

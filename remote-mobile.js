@@ -251,7 +251,19 @@
   const cloud=el('section',null,settings);cloud.className='native-cloud';el('h3','Firebaseライブラリ',cloud);el('p','',cloud).id='native-cloud-status';el('small','',cloud).id='native-cloud-time';
   button('PCで更新を確認',()=>void send('cloud.refresh'),cloud).id='native-cloud-refresh';
   el('p','Google接続はPCで一度行います。JSON読み込みはPCの手動・復旧用として残っています。',cloud);
-  const theme=select('テーマ',[['sf','SF'],['modern','現代風'],['nerv','EVA風']],settings,'native-theme');theme.onchange=()=>void send('settings',{theme:theme.value});
+  const theme=select('テーマ',[['sf','SF'],['modern','現代風'],['nerv','EVA風']],settings,'native-theme');
+  let localTheme='';
+  try{localTheme=localStorage.getItem('cms.remote.pc.theme')||'';}catch{}
+  function applyRemoteTheme(value) {
+    root.dataset.theme=['sf','modern','nerv'].includes(value)?value:'modern';
+    document.body.dataset.theme=root.dataset.theme;
+  }
+  theme.onchange=()=>{
+    if(hasCapability('settings'))return void send('settings',{theme:theme.value});
+    localTheme=theme.value;
+    try{localStorage.setItem('cms.remote.pc.theme',localTheme);}catch{}
+    applyRemoteTheme(localTheme);
+  };
   const audioSection=el('section',null,settings);el('h3','PCの音声を整える',audioSection);
   const audioControls=[];
   for(const [key,label]of [['limiter','大きな音を抑える'],['leveling','曲ごとの音量差を小さくする']]){
@@ -268,7 +280,7 @@
     if(!model)return;markTabs();
     root.querySelector('[data-view="smart"]').hidden=!hasCapability('smart');
     $('native-star').hidden=!hasCapability('favorites');
-    cloud.hidden=!hasCapability('cloud');theme.closest('label').hidden=!hasCapability('settings');
+    cloud.hidden=!hasCapability('cloud');theme.closest('label').hidden=false;
     for(const input of settingsControls)input.closest('label').hidden=!hasCapability('settings');
     audioSection.hidden=!hasCapability('audio');
     $('native-smart-tabs').hidden=view!=='smart';$('native-library-tools').hidden=view!=='library';$('native-folders').hidden=view!=='library';
@@ -294,8 +306,7 @@
     }
     $('native-title').textContent=p.item?.title || '曲を選んでください';$('native-artist').textContent=p.item?.artist || '音声はPCから出ます';safeArt($('native-art'),p.item?.thumbnail);
     const artwork=transport.safeImageUrl(p.item?.thumbnail);root.style.setProperty('--native-artwork',artwork?'url('+JSON.stringify(artwork)+')':'none');
-    root.dataset.theme=['sf','modern','nerv'].includes(p.settings.theme)?p.settings.theme:'sf';
-    document.body.dataset.theme=root.dataset.theme;
+    applyRemoteTheme(hasCapability('settings')?p.settings.theme:localTheme||p.settings.theme);
     $('native-art-empty').hidden=Boolean(artwork);$('native-source').textContent='再生元：'+(model.folders.find(item=>item.id===(p.playbackFolderId||p.folderId))?.name || p.item?.folders?.[0] || 'PCの再生キュー');
     const playIcon=p.intent==='playing'?'pause':'play';if($('native-play').dataset.icon!==playIcon){$('native-play').dataset.icon=playIcon;icon($('native-play'),playIcon);}$('native-play').setAttribute('aria-label',p.intent==='playing'?'PCで一時停止':'PCで再生');
     $('native-lock').textContent=p.locked?'▢ ロック解除':'▣ ロック';
@@ -315,7 +326,7 @@
       for(const item of names){const option=el('option',item.name,target);option.value=item.id;const label=el('label',null,folderOptions),input=el('input',null,label);input.type='checkbox';input.value=item.name;input.checked=model.smart.settings.excludedFolders.includes(item.name);el('span',item.name,label);}if([...target.options].some(item=>item.value===selected))target.value=selected;
     }
     if(!selectionDirty){const savedScope=model.smart.settings.scope || 'library';if(savedScope.startsWith('folder:')){scope.value='folder';target.value=savedScope.slice(7);}else if(['library','favorites'].includes(savedScope))scope.value=savedScope;}
-    if(document.activeElement!==theme)theme.value=p.settings.theme;
+    if(document.activeElement!==theme)theme.value=root.dataset.theme;
     for(const input of audioControls){input.checked=model.audio?.[input.dataset.audio]===true;input.disabled=!connected||!model.audio?.supported&&model.audio?.reason!=='not-started';}
     $('native-audio-reason').textContent=model.audio?.reason==='not-started'?'音声処理はOFFです。操作するとすぐにPCへ適用します。':model.audio?.reason||(model.audio?.supported?'PCの音声に適用します。スマホから音は出ません。':'この再生経路は音声処理に対応していません。');
     for(const input of settingsControls)if(input!==document.activeElement)input.checked=Boolean(p.settings[input.dataset.setting]);
