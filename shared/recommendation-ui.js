@@ -19,7 +19,10 @@
 .cms-rec-dialog > h2,.cms-rec-dialog > .cms-rec-tools,.cms-rec-dialog > .cms-rec-status { flex-shrink:0; }
 .cms-rec-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; flex:none; } .cms-rec-status { white-space:pre-wrap; padding:6px 0; font-size:13px; max-height:48px; overflow:auto; flex:none; } .cms-rec-body { flex:1; min-height:80px; overflow:auto; overscroll-behavior:contain; }
 .cms-rec-actions { border-top:1px solid #8198ab66; padding-top:8px; max-height:28%; overflow:auto; }
-.cms-rec-actions label { display:flex; align-items:center; gap:6px; flex:1 1 200px; }
+.cms-rec-actions label { display:flex; align-items:center; gap:6px; flex:1 1 200px; min-width:0; white-space:nowrap; }
+.cms-rec-actions label input { min-width:0; flex:1; }
+.cms-rec-empty { max-width:44em; padding:8px 12px; line-height:1.6; }
+.cms-rec-empty p { margin:.45em 0; }
 .cms-rec-actions input { width:100%; min-width:0; }
 .cms-rec-tools label { display:flex; align-items:center; gap:6px; min-width:0; }
 .cms-rec-settings-tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -64,6 +67,37 @@
   const details = element('button', '選曲詳細', launcher); details.className='cms-rec-details'; details.id='cms-recommendation-details'; details.type='button'; details.hidden=true;
   const dialog = element('dialog', null, document.body); dialog.className = 'cms-rec-dialog'; dialog.id = 'cms-recommendations';
   const heading = element('h2', 'おすすめ・スマート選曲', dialog);
+  let switchId=0;
+  const modeHost=element('div',null,dialog);
+  const modeOwner=()=>adapter.owner?.()||snapshot?.owner||'local';
+  const modes=window.CMSSmart3?.mount({host:modeHost,owner:modeOwner,records:()=>snapshot?.records||[],
+    onSave:data=>adapter.saveModes?.(data,modeOwner()),
+    onChange:()=>void changeSmartMode().catch(e=>{status.textContent=e.message})});
+  window.CMSCurrentSmartMode=()=>modes?.current();
+  function showModes(next){
+    snapshot=next;
+    modes?.adopt(next.smartModesV3);modes?.refresh();
+    if(shortcut)shortcut.textContent=modes.current().label+' ▾';
+  }
+  const shortcut=modes?element('button','通常 ▾',launcher):null;
+  if(shortcut){shortcut.className='cms-rec-details';shortcut.type='button';shortcut.onclick=()=>void openPanel()}
+  async function changeSmartMode(){
+    const id=++switchId;
+    preview=null;appendRequest=null;folderUpdateTarget=null;previewNeedsRegeneration=true;
+    play.disabled=save.disabled=true;
+    await refresh();if(id!==switchId)return;
+    const head=snapshot.activeQueue;
+    if(!head?.smartModeId||!adapter.replaceSmartTail)return;
+    const queue=engine.buildQueue(prepare(snapshot,head.scope,head.excludedTags,head.excludedFolders),{
+      length:Math.min(200,head.requestedLength||200),seed:crypto.getRandomValues(new Uint32Array(1))[0],
+      queueId:crypto.randomUUID(),mode:'smartRandom',profile:'standard'});
+    const byId=new Map(snapshot.records.map(r=>[r.id,r]));
+    const items=queue.items.map(ref=>byId.get(ref.recordId)).filter(Boolean);
+    delete queue.inputSnapshot;
+    if(id!==switchId)return;
+    await adapter.replaceSmartTail(items,queue,head.queueId);
+    status.textContent=queue.emptyReason||'再生中の曲を保ち、次の自動選曲を更新しました。';
+  }
   const tabs=element('nav',null,dialog);tabs.className='cms-rec-tabs';tabs.setAttribute('aria-label','選曲画面');
   const panes=[['saved','保存した選曲'],['favorites','★ お気に入り'],['create','新しく選曲'],['recommendations','おすすめ'],['settings','選曲設定']];
   for(const [key,label] of panes){const tab=element('button',label,tabs);tab.type='button';tab.id='cms-rec-tab-'+key;tab.dataset.pane=key;tab.addEventListener('click',()=>showPane(key));}
@@ -151,6 +185,7 @@
   folderName.type='text';folderName.value='スマート選曲';folderName.maxLength=120;folderName.setAttribute('aria-label','生成フォルダ名');
   const refreshRecommendations=button('おすすめを見直す', refresh,quickTools);refreshRecommendations.setAttribute('aria-label','おすすめを見直す');refreshRecommendations.title='端末内の履歴・お気に入りから表示を更新します。曲順は作りません。';
   const syncRecommendations=button('他の端末と同期', async () => { await adapter.sync(); await refresh(); },quickTools);syncRecommendations.setAttribute('aria-label','他の端末と同期');syncRecommendations.title='他の端末の履歴・お気に入り・保存した選曲を読み込みます。通常は押す必要はありません。';
+  const quick200=button('おすすめ200曲',async check=>{if(settingsDirty)throw Error('条件を保存してください');await generate(check,200)},quickTools);
   const generateButton=button('選曲リストを作成', generate,quickTools);
   // Closing is never serialized behind cloud/storage work.
   const close=element('button','閉じる',actions);close.type='button';close.addEventListener('click',()=>dialog.close());
@@ -301,6 +336,7 @@
       return await run(async isCurrent => {
       const next=await adapter.state();
       if (!isCurrent()) return;
+      showModes(next);
       const queue=engine.buildQueue(prepare(next,getScope(settings.scope,next),settings.excludedTags,settings.excludedFolders), { mode:settings.mode,profile:settings.profile,length:settings.length,
         seed:crypto.getRandomValues(new Uint32Array(1))[0],queueId:crypto.randomUUID(),operation:'replace' });
       queue.generatedAt=new Date().toISOString();
@@ -349,8 +385,9 @@
   }
   function prepare(state=snapshot, selectedScope=getScope(),excludedTags=getLaunchSettings().excludedTags,excludedFolders=getLaunchSettings().excludedFolders) {
     const migration = state.migration;
-    if (!migration || (migration.ready !== true && migration.status !== 'ready')) throw new Error('共有の再生記録が未確認です。「他の端末と同期」を押してから再試行してください。通常の再生はそのまま利用できます。');
-    return engine.prepareCandidates({ records:state.records, history:state.history, preferences:state.preferences, relations:[],
+    // In an offline session use the observed count in memory. Never store it as shared evidence.
+    const localOnly=migration?.ready!==true && migration?.status!=='ready';
+    return engine.prepareCandidates({ smartMode:modes?.current(),allowLegacyBaseline:localOnly,records:state.records, history:state.history, preferences:state.preferences, relations:[],
       referenceTime:new Date().toISOString(), timezone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo',
       scope:selectedScope,excludedTags,excludedFolders,currentContentKey:state.currentContentKey, sessionRecentContentKeys:state.sessionRecentContentKeys || [], historyLimit:state.historyLimit || 1000 });
   }
@@ -358,7 +395,7 @@
     const serial=++refreshSerial;
     const next=await adapter.state();
     if(serial!==refreshSerial) return;
-    snapshot=next;
+    showModes(next);
     renderExcludedFolders();
     for (const name of new Set(snapshot.records.flatMap(item => item.folders || [item.folder]).filter(Boolean))) {
       const value='folder:'+encodeURIComponent(name);
@@ -376,9 +413,14 @@
     if(!favorites.length)element('p','曲一覧の☆を押すと、すべてのお気に入りがここに表示されます。',favoritesSection);
     for(const candidate of favorites)renderCandidate(candidate,favoritesSection);
     const recommendationsSection=element('section',null,body);recommendationsSection.dataset.cmsRecPane='recommendations';
-    status.textContent = 'エンジン v' + engine.VERSION + ' · 過去の再生回数は嗜好の確定値ではありません。';
-    let sections;
-    try { sections = engine.buildRecommendationSections(prepare()); }
+    let sections, available;
+    try {
+      const prepared=prepare();
+      available=prepared.candidates.length;
+      const localOnly=snapshot.migration?.ready!==true && snapshot.migration?.status!=='ready';
+      status.textContent='Smart Selection 3.0 · '+(modes?.current()?.label||'選曲')+' · 候補 '+available+'曲'+(localOnly?' · この端末の記録を使用中':'');
+      sections = engine.buildRecommendationSections(prepared);
+    }
     catch (error) { status.textContent = error.message; }
     if (sections) {
       for (const [key, name] of [['core','よく聴いている曲'],['rediscovery','久しぶりに聴く曲'],['discovery','まだあまり聴いていない曲'],['recent','最近の記録（統計）']]) {
@@ -454,6 +496,12 @@
       }
     }
     if (preview) renderPreview();
+    else if(available!=null){
+      const tip=element('section',null,body);
+      tip.dataset.cmsRecPane='create';tip.className='cms-rec-empty';
+      element('h3',available?'曲順を確認してから再生できます':'対象の曲がありません',tip);
+      element('p',available?'「選曲リストを作成」で候補から曲を選びます。候補が足りない場合は、同じ曲を重ねずに作成します。':'「その他」からモード編集を開き、対象フォルダを追加してください。「選曲設定」の除外条件も確認できます。',tip);
+    }
     const excluded = snapshot.preferences.filter(pref => pref.excludedFromRecommendations);
     if (excluded.length) {
       element('h3','おすすめの対象外',recommendationsSection);
@@ -466,7 +514,11 @@
     }
     showPane(selectedPane);
   }
-  function preference(key) { return (snapshot?.preferences || []).find(item => item.contentKey === key) || {}; }
+  let prefSource,prefIndex=new Map();
+  function preference(key) {
+    if(prefSource!==snapshot?.preferences){prefSource=snapshot?.preferences;prefIndex=new Map((prefSource||[]).map(p=>[p.contentKey,p]))}
+    return prefIndex.get(key)||{};
+  }
   function star(record, parent) {
     const key = engine.normalizeContentKey(record); if (!key) return null;
     const b = element('button', preference(key).favorite ? '★':'☆', parent); b.className = 'cms-rec-star'; b.type = 'button'; b.dataset.contentKey = key;
@@ -485,7 +537,7 @@
     button('対象外', async () => { await adapter.preference(candidate.contentKey,'excludedFromRecommendations',true); await refresh(); }, row);
     if (debug.checked) { const detail = element('details',null,title); element('summary','スコア内訳',detail); const pre=element('pre',JSON.stringify({ bucket:candidate.bucket, weight:candidate.weight, breakdown:candidate.breakdown, reasons:candidate.reasonCodes },null,2),detail); pre.className='cms-rec-debug'; }
   }
-  async function generate(isCurrent=()=>true) {
+  async function generate(isCurrent=()=>true,quickLength=0) {
     if(settingsDirty)throw new Error('選曲条件が未保存です。「選曲設定」で保存してから候補を作成してください。');
     showPane('create');
     const next=await adapter.state();
@@ -493,8 +545,8 @@
     snapshot = next;
     const prepared = prepare();
     const base=operation.value==='appendActive' ? snapshot.activeQueue : preview;
-    const appending=operation.value!=='replace';
-    const queue = engine.buildQueue(prepared, { mode:mode.value, profile:profile.value, length:Number(length.value),
+    const appending=!quickLength&&operation.value!=='replace';
+    const queue = engine.buildQueue(prepared, { mode:quickLength?'smartRandom':mode.value, profile:quickLength?'standard':profile.value, length:quickLength||Number(length.value),
       seed:crypto.getRandomValues(new Uint32Array(1))[0], queueId:crypto.randomUUID(),
       operation:appending?'append':'replace', baseQueue:appending?base:null });
     queue.generatedAt = new Date().toISOString();
@@ -505,7 +557,7 @@
       requestedQuota:queue.requestedQuota,actualCounts:queue.actualCounts,start:appending?base.items.length:0,length:queue.items.length};
     await adapter.saveQueue(queue);
     if (!isCurrent()) return;
-    appendRequest=operation.value==='appendActive' ? {expected:{queueId:base.queueId,queueRevision:base.queueRevision,length:base.items.length},suffix:queue} : null;
+    appendRequest=!quickLength&&operation.value==='appendActive' ? {expected:{queueId:base.queueId,queueRevision:base.queueRevision,length:base.items.length},suffix:queue} : null;
     if (appending) {
       const combined=base.items.concat(queue.items);
       preview={...base,items:combined,actualLength:combined.length,queueRevision:(base.queueRevision || 1)+1,
@@ -519,6 +571,16 @@
   }
   function renderPreview() {
     const section = element('section', null, body);section.dataset.cmsRecPane='create'; element('h3','固定キューのプレビュー · ' + preview.actualLength + '曲',section);
+    if(preview.externalCards?.length){
+      const cards=element('details',null,section);
+      element('summary','未登録曲を探す · 検索候補 '+preview.externalCards.length+'件（自動再生なし）',cards);
+      for(const card of preview.externalCards){
+        const row=element('p',card.category+' · '+card.query+' ',cards);
+        for(const [name,url] of [['YouTube','https://www.youtube.com/results?search_query='],['ニコニコ','https://www.nicovideo.jp/search/']]){
+          const a=element('a',name+' ',row);a.href=url+encodeURIComponent(card.query);a.target='_blank';a.rel='noopener noreferrer';
+        }
+      }
+    }
     for (const segment of preview.segments || []) element('p','生成分 '+segment.length+'曲 · seed '+segment.seed+' / 実配分 '+JSON.stringify(segment.actualCounts),section);
     for (const [index,candidate] of preview.items.entries()) { const line=element('p',(index+1)+'. '+(candidate.title || candidate.url),section); element('small',(candidate.reasons || []).join(' / '),line).className='cms-rec-reason'; }
     if (debug.checked) { const details=element('details',null,section); element('summary','生成診断（入力ハッシュ・緩和情報）',details); element('pre',JSON.stringify({engineVersion:preview.engineVersion,configVersion:preview.configVersion,inputSnapshotHash:preview.inputSnapshotHash,diagnostics:preview.diagnostics},null,2),details).className='cms-rec-debug'; }
@@ -527,10 +589,11 @@
   async function playReferences(references, context, queue = null, isCurrent=()=>true) {
     const fresh = await adapter.state(), records = fresh.records;
     if (!isCurrent()) return false;
+    const byKey=new Map();
+    for(const record of records)if(!record.deleted){const k=engine.normalizeContentKey(record);if(!byKey.has(k))byKey.set(k,[]);byKey.get(k).push(record)}
     const items = references.map(ref => {
       const ids = ref.playbackRecordIds || ref.recordIds || [ref.recordId];
-      const record = records.find(item => !item.deleted && ids.includes(item.id) && engine.normalizeContentKey(item) === ref.contentKey)
-        || records.find(item => !item.deleted && engine.normalizeContentKey(item) === ref.contentKey);
+      const options=byKey.get(ref.contentKey)||[];const record=options.find(item=>ids.includes(item.id))||options[0];
       return record ? { ...record, _cmsPlayContext:{...context,originMode:ref.originMode || null,originQueueId:ref.originQueueId || null,
         originProfile:ref.originProfile || null,originEngineVersion:ref.originEngineVersion || null,originConfigVersion:ref.originConfigVersion || null} } : null;
     }).filter(Boolean);
@@ -582,8 +645,11 @@
   debug.addEventListener('change', () => void run(refresh));
   const observer = new MutationObserver(changes => {
     if (!changes.some(change=>!dialog.contains(change.target) && !change.target.closest?.('.cms-rec-star'))) return;
-    clearTimeout(starTimer); starTimer=setTimeout(renderStars,150);
+    if(document.hidden||starTimer)return;
+    starTimer=setTimeout(()=>{starTimer=null;renderStars()},150);
   });
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)renderStars()});
+  window.addEventListener('cms-smart-updated',()=>{if(!busy&&!document.hidden)adapter.state().then(s=>{showModes(s);renderStars()}).catch(()=>{})});
   observer.observe(document.body,{childList:true,subtree:true});
   window.addEventListener('cms-recommendation-settings-change',event=>{
     const excludedTagsOnly=event.detail?.excludedTagsOnly===true;
@@ -591,7 +657,7 @@
   });
   applyLaunchSettings({updateControls:true});
   // Load only after a real library exists; never freeze an empty Web baseline.
-  setTimeout(() => adapter.state().then(value => { snapshot=value; renderStars(); }).catch(() => {}),1500);
+  setTimeout(() => adapter.state().then(value => { showModes(value); renderStars(); }).catch(() => {}),1500);
   window.CMSRecommendationUI = { refresh:() => run(refresh),openPanel,launch };
 })();
 

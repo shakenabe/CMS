@@ -119,6 +119,7 @@
     if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
     return Math.floor(dt.getTime() / 86400000);
   }
+  const dateFormatters=new Map();
   function civilDay(value, timezone) {
     if (!value) return null;
     if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -126,9 +127,10 @@
     }
     const dt = new Date(value);
     if (!Number.isFinite(dt.getTime())) return null;
-    const parts = new Intl.DateTimeFormat('en-US', {
+    if(!dateFormatters.has(timezone)) dateFormatters.set(timezone,new Intl.DateTimeFormat('en-US', {
       timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit'
-    }).formatToParts(dt);
+    }));
+    const parts=dateFormatters.get(timezone).formatToParts(dt);
     const find = t => parts.find(p => p.type === t).value;
     return find('year') + '-' + find('month') + '-' + find('day');
   }
@@ -249,7 +251,9 @@
       });
     });
     const candidates = [];
+    const smartGroups=input.smartMode?globalThis.CMSSmart3.pool(input.smartMode,input.records,normalizeContentKey):null;
     Array.from(groups.keys()).sort(compare).forEach(key => {
+      if(smartGroups&&!smartGroups.has(key))return;
       const records = groups.get(key), pref = prefs.get(key) || {};
       const eligible = records.filter(r => playable(r) && inScope(r, input.scope))
         .sort((a, b) => compare(getId(a), getId(b)));
@@ -315,13 +319,19 @@
         confirmedTags: Array.from(new Set([].concat(...records.map(r =>
           Array.isArray(r.confirmedTags) ? r.confirmedTags : [])))).sort(compare) };
       if (v.observedPlayCount === 0 && (last !== null || history.length)) diag('zeroCountWithRecords', key);
+      if(smartGroups){
+        const days=new Set(history.map(h=>h.index));
+        v.totalDays=days.size;
+        v.dayCounts=[7,30,90].map(n=>[...days].filter(d=>refDay-d<n).length);
+        v.manualDays=new Set(history.filter(h=>h.event.playContext?.source==='manual'&&refDay-h.index<30).map(h=>h.index)).size;
+      }
       v.bucket = classifyCandidate(v, config);
       Object.assign(v, scoreCandidate(v, v.bucket, config));
       candidates.push(v);
     });
     observedDates.sort(compare);
     diagnostics.sort((a, b) => compare(a.code, b.code) || compare(a.contentKey, b.contentKey) || compare(a.detail, b.detail));
-    return { candidates, diagnostics, referenceTime, timezone, asOfDate,
+    return { ...(smartGroups?{smartGroups,smartMode:input.smartMode,recent:(input.sessionRecentContentKeys||[]).slice(-10)}:{}), candidates, diagnostics, referenceTime, timezone, asOfDate,
       request: { scope: clone(input.scope || { type: 'library' }),
         currentContentKey: input.currentContentKey || null,
         excludedContentKeys: Array.from(excluded).sort(compare),
@@ -418,7 +428,10 @@
     function pool(bucket, level) {
       return remaining.filter(v => (!bucket || v.bucket === bucket) && allowed(v, level, config, session));
     }
-    for (let level = 0; level < 4 && picked.length < length; level++) {
+    const smart=prepared.smartGroups && mode==='smartRandom' && profile==='standard'
+      ? globalThis.CMSSmart3.compose({groups:prepared.smartGroups,candidates:remaining,seed:request.seed,length,recent:prepared.recent,mode:prepared.smartMode,previous:operation==='append'?base.items.slice(-2).filter(v=>prepared.smartGroups.has(v.contentKey)).map(v=>({v,g:prepared.smartGroups.get(v.contentKey)})):[]}) : null;
+    if(smart)picked.push(...smart.items);
+    for (let level = 0; !smart && level < 4 && picked.length < length; level++) {
       if (mode === 'uniformRandom') {
         let list = pool(null, level);
         while (picked.length < length && draw(list, null, level)) list = pool(null, level);
@@ -438,14 +451,14 @@
     if (picked.some(v => v.requestedBucket && v.requestedBucket !== v.originBucket)) diagnostics.push({ code: 'quotaAdjusted' });
     if (picked.length < length) diagnostics.push({ code: 'insufficientCandidates', requested: length, actual: picked.length });
     const orderingRng = rng((request.seed ^ 0x9E3779B9) >>> 0);
-    const ordering = picked.slice().sort((a, b) => compare(a.contentKey, b.contentKey))
+    const ordering = smart?picked.slice():picked.slice().sort((a, b) => compare(a.contentKey, b.contentKey))
       .map(v => Object.assign(v, { orderingKey: orderingRng() }))
       .sort((a, b) => a.orderingKey - b.orderingKey || compare(a.contentKey, b.contentKey));
     const items = [], boundary = operation === 'append' && base.items.length ? base.items[base.items.length - 1] : null;
     let previous = boundary;
     while (ordering.length) {
       let i = 0;
-      if (config.diversity.avoidConfirmedFamilyAdjacent && previous) {
+      if (!smart && config.diversity.avoidConfirmedFamilyAdjacent && previous) {
         i = ordering.findIndex(v => !(v.confirmedFamilyIds || []).some(id => (previous.confirmedFamilyIds || []).includes(id)));
         if (i < 0) { i = 0; diagnostics.push({ code: 'familyAdjacencyRelaxed', index: items.length }); }
       }
@@ -461,6 +474,7 @@
     items.forEach(v => actualCounts[v.originBucket]++);
     const inputSnapshot = {
       candidates: prepared.candidates.slice().sort((a, b) => compare(a.contentKey, b.contentKey)),
+      ...(smart?{smartMode:prepared.smartMode,version:3,order:items.map(x=>x.contentKey)}:{}),
       observation: prepared.observation, request: prepared.request,
       referenceTime: prepared.referenceTime, timezone: prepared.timezone, mode, profile,
       requestedLength: length, operation, config,
@@ -468,14 +482,14 @@
         contentKeys: Array.from(baseKeys).sort(compare), boundary: boundary ? {
           contentKey: boundary.contentKey, confirmedFamilyIds: boundary.confirmedFamilyIds || [] } : null } : null
     };
-    return { schemaVersion: 1, queueId: request.queueId || null, queueRevision: 1,
+    return { ...(smart?{smartModeId:prepared.smartMode.id,externalCards:smart.cards,rng:'lcg32-v3'}:{}), schemaVersion: 1, queueId: request.queueId || null, queueRevision: 1,
       engineVersion: VERSION, configVersion: config.configVersion, rngVersion: config.rngVersion,
       mode, profile, referenceTime: prepared.referenceTime, timezone: prepared.timezone, seed: request.seed,
       operation, scope: clone(prepared.request.scope), excludedTags: clone(prepared.request.excludedTags || []),
       excludedFolders: clone(prepared.request.excludedFolders || []), requestedLength: length, actualLength: items.length,
       requestedQuota, actualCounts, items, configSnapshot: config, observation: clone(prepared.observation),
       inputSnapshotHash: sha256(stableStringify(inputSnapshot)), inputSnapshot,
-      emptyReason: !items.length ? '条件に合う動画がありません' : null, diagnostics };
+      emptyReason: !items.length ? (prepared.smartMode?'このモードに再生可能な曲がありません。編集から対象フォルダを追加してください。':'条件に合う動画がありません') : null, diagnostics };
   }
   function stableStringify(value) {
     if (value === undefined) return 'null';

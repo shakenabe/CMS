@@ -101,6 +101,11 @@
   if (!global.document) return;
 
   const document = global.document;
+  const wideScreen=global.matchMedia('(min-width: 980px)');
+  function preferWeb() {
+    if(new URLSearchParams(global.location.search).has('compact'))return false;
+    try{return global.localStorage.getItem('cms.remote.layout.v3')!=='compact';}catch{return true;}
+  }
   const byId = id => document.getElementById(id);
   const state = {
     token: '', peerId: '', approved: false, transport: false, healthy: true, targetPc: '', hostOnline: true,
@@ -110,7 +115,7 @@
     inputTimers: new Map(), scrollTimers: new Map(), frameDoc: null, suppressScrollUntil: 0,
     restoredScroll: new WeakMap(), refreshing: false,
     lastClickId: '', lastClickAt: 0,
-    focusEditing: false, rendering: false, composing: false, pcLayout: false, legacyMode:new URLSearchParams(global.location.search).has('legacy'), toastTimer: null, pendingRenderTimer: null
+    focusEditing: false, rendering: false, composing: false, pcLayout: wideScreen.matches, webLayout:preferWeb(), toastTimer: null, pendingRenderTimer: null
   };
 
   function notify(text, error) {
@@ -145,8 +150,8 @@
     byId('remote-refresh').disabled = !state.token;
     byId('remote-disconnect').disabled = !state.token;
     byId('remote-layout').hidden = !hasMirror || state.shownSnapshot?.mobile?.source==='pc-native';
-    byId('remote-layout').setAttribute('aria-pressed', String(state.pcLayout));
-    byId('remote-layout').textContent = state.pcLayout ? 'A1モバイルへ' : '旧PC表示';
+    byId('remote-layout').setAttribute('aria-pressed', String(state.webLayout));
+    byId('remote-layout').textContent = state.webLayout ? '簡易表示へ' : 'Web表示へ';
     global.CmsRemoteMobile?.setConnected(connected, state.actionBusy);
     byId('remote-view').classList.toggle('pc-layout', state.pcLayout);
     byId('remote-view').dataset.mirrorRevision = String(state.shownRevision);
@@ -273,7 +278,7 @@
         state.snapshot = snapshot; state.snapshotRevision = revision;
         state.healthy = true;
         renderSnapshot();
-        if ((state.pcLayout || state.legacyMode) && !snapshot.html) requestPresentation();
+        if (state.webLayout && !snapshot.html && snapshot.mobile?.source!=='pc-native') requestPresentation();
       }
       updateShell();
       return;
@@ -283,6 +288,22 @@
       if(!state.snapshot?.mobile?.player || !Number.isSafeInteger(revision) || revision<=state.snapshotRevision)return;
       state.revision=revision;state.snapshotRevision=revision;state.transport=true;state.healthy=true;
       state.snapshot={...state.snapshot,mobile:{...state.snapshot.mobile,player:{...state.snapshot.mobile.player,...data.player}}};
+      if (state.webLayout && state.snapshot.html && state.frameDoc && !byId('remote-frame').hidden) {
+        // Progress packets have no new HTML. Preserve active inputs and scroll state.
+        const {time,duration,intent}=state.snapshot.mobile.player;
+        const clock=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+        const doc=state.frameDoc;
+        if(Number.isFinite(time) && duration>0) {
+          for(const id of ['progress-bar','pocket-progress-bar']){
+            const bar=doc.getElementById(id);
+            if(bar)bar.style.width=Math.min(100,Math.max(0,time/duration*100))+'%';
+          }
+          for(const [id,value] of [['time-current',time],['time-duration',duration]]){
+            const node=doc.getElementById(id);if(node)node.textContent=clock(value);
+          }
+        }
+        state.shownRevision=revision;state.shownSnapshot=state.snapshot;updateShell();return;
+      }
       renderSnapshot();updateShell();return;
     }
     if (event === 'ack') {
@@ -660,7 +681,8 @@
   function renderSnapshot() {
     const snapshot = state.snapshot;
     const native=byId('remote-mobile');
-    if(snapshot?.mobile && !state.pcLayout && !state.legacyMode && global.CmsRemoteMobile) {
+    const canMirror=snapshot?.html && !snapshot.mirrorOmitted && snapshot.mobile?.source!=='pc-native';
+    if(snapshot?.mobile && (!state.webLayout || !canMirror) && global.CmsRemoteMobile) {
       byId('remote-frame').hidden=true;native.hidden=false;
       state.shownSnapshot=snapshot;state.shownRevision=state.snapshotRevision;
       byId('remote-welcome').hidden=true;byId('remote-waiting').hidden=true;byId('remote-view').hidden=false;
@@ -687,6 +709,7 @@
       doc.documentElement.dataset.cssKey = cssKey;
     }
     doc.body.className = mirrorBodyClass(snapshot.bodyClass, state.pcLayout);
+    document.body.dataset.theme=['sf','nerv','modern'].find(t=>doc.body.classList.contains('theme-'+t))||'modern';
     const dynamicStyles = (Array.isArray(snapshot.styles) ? snapshot.styles : [snapshot.styles]).map(safeMirrorCss).filter(Boolean).join('\n').slice(0, 250000);
     let dynamicStyle = doc.getElementById('mirror-dynamic');
     if (!dynamicStyle) { dynamicStyle = doc.createElement('style'); dynamicStyle.id = 'mirror-dynamic'; doc.head.insertBefore(dynamicStyle, doc.getElementById('mirror-overrides')); }
@@ -747,12 +770,17 @@
   byId('remote-cancel').addEventListener('click', () => disconnect());
   let presentationAt=0;
   function requestPresentation() {
-    if (!state.approved || Date.now()-presentationAt<20000) return;
+    if (!state.approved || !state.transport || !state.healthy || !state.hostOnline || state.snapshot?.mobile?.source==='pc-native' || Date.now()-presentationAt<20000) return;
     presentationAt=Date.now();
-    void queueCommand({kind:'action',action:'presentation',args:{legacy:state.pcLayout||state.legacyMode}});
+    void queueCommand({kind:'action',action:'presentation',args:{legacy:state.webLayout}});
   }
-  byId('remote-layout').addEventListener('click', () => { state.pcLayout = !state.pcLayout; state.focusEditing = false; presentationAt=0;requestPresentation();renderSnapshot(); });
-  setInterval(()=>{if(state.token && (state.pcLayout || state.legacyMode))requestPresentation();},20000);
+  byId('remote-layout').addEventListener('click', () => {
+    state.webLayout=!state.webLayout;
+    try{global.localStorage.setItem('cms.remote.layout.v3',state.webLayout?'web':'compact');}catch{}
+    state.focusEditing = false; presentationAt=0;requestPresentation();renderSnapshot();updateShell();
+  });
+  wideScreen.addEventListener?.('change',e=>{state.pcLayout=e.matches;renderSnapshot();updateShell();});
+  setInterval(()=>{if(state.token && state.webLayout)requestPresentation();},20000);
   global.addEventListener('online', () => { if (state.token) { clearTimeout(state.reconnectTimer); startEvents(state.connectionEpoch); } });
   global.addEventListener('offline', () => { state.transport = false; invalidateCommands('通信が切断されました。'); updateShell(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.token) refreshState(false).catch(() => {}); });

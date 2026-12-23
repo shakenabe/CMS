@@ -100,7 +100,8 @@
             let scope={type:'library'};
             if (args.scope==='favorites') scope={type:'contentKeys',contentKeys:data.preferences.filter(pref=>pref.favorite).map(pref=>pref.contentKey)};
             if (args.scope==='folder') { if(!snapshot().folders.some(folder=>folder.id===args.folderId && !folder.id.startsWith('__'))) throw new Error('対象フォルダを選んでください。');scope={type:'folder',folderName:args.folderId}; }
-            const prepared=engine().prepareCandidates({records:data.records,history:data.history,preferences:data.preferences,relations:[],referenceTime:new Date().toISOString(),timezone:'Asia/Tokyo',scope,
+            const smartMode=window.CMSCurrentSmartMode?.();
+            const prepared=engine().prepareCandidates({smartMode,records:data.records,history:data.history,preferences:data.preferences,relations:[],referenceTime:new Date().toISOString(),timezone:'Asia/Tokyo',scope,
                 excludedTags:settings.excludedTags,excludedFolders:settings.excludedFolders,currentContentKey:data.currentContentKey,sessionRecentContentKeys:data.sessionRecentContentKeys || [],historyLimit:data.historyLimit || 2000});
             const queue=engine().buildQueue(prepared,{mode:settings.mode,profile:settings.profile,length:settings.length,seed:crypto.getRandomValues(new Uint32Array(1))[0],queueId:typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('')});
             if (!queue.items.length) throw new Error(queue.emptyReason || '候補がありません。');
@@ -108,7 +109,8 @@
             previewConditions={...args,excludedFolders:settings.excludedFolders.slice().sort(),excludedTags:settings.excludedTags.slice().sort()};
         } else if (action==='smart.playPreview' || action==='smart.savePreview') {
             requireFields(args,action==='smart.savePreview'?['id','name']:['id']);
-            if (!preview || args.id!==previewId) throw new Error('プレビューが更新されました。内容を確認し直してください。');
+            if (!preview || args.id!==previewId || (preview.smartModeId && preview.smartModeId!==window.CMSCurrentSmartMode?.()?.id))
+                throw new Error('モードまたはプレビューが更新されました。内容を確認し直してください。');
             if (action==='smart.playPreview') await playReferences(preview.items,{source:preview.mode,queueId:preview.queueId,finite:true},preview);
             else { if(typeof args.name!=='string'||!args.name.trim()||args.name.length>120)throw new Error('フォルダ名を入力してください。');await adapter().saveFolder(preview,args.name.trim()); }
         } else if (action==='smart.playFolder' || action==='smart.renameFolder') {

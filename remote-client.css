@@ -107,3 +107,21 @@ body[data-theme=sf] *,body[data-theme=sf] *::before,body[data-theme=sf] *::after
   #remote-mobile .native-row-title strong{font-size:clamp(13px,1.4vw,16px)}
   #remote-mobile .native-form{overscroll-behavior:contain}
 }
+
+/* Local MP3 hosts send a bounded model, not a browser DOM. Match the Web player palette. */
+#remote-mobile[data-theme=modern]{--remote-accent:#64b5f6;--native-radius:14px;background:#0d1726;}
+#remote-mobile[data-theme=sf]{--remote-accent:#38dcf2;--native-radius:0px;background:#051825;}
+#remote-mobile[data-theme=nerv]{--remote-accent:#ff9e29;--native-radius:3px;background:#1a100d;}
+#remote-mobile[data-theme=nerv] .native-player{border-top:3px solid #ff9e29}
+#remote-mobile[data-theme] :is(.native-player,.native-desktop-folders,.native-library-panel,.native-row) {
+  background:color-mix(in srgb,var(--remote-accent) 6%,#09121d);
+  border-radius:var(--native-radius);
+}
+#remote-mobile[data-theme] .native-row[aria-current=true] {
+  border-inline-start:3px solid var(--remote-accent);
+  background:color-mix(in srgb,var(--remote-accent) 18%,#09121d)
+}
+#remote-mobile[data-theme] #native-play { background:var(--remote-accent);color:#07131f; }
+body[data-theme] .remote-topbar {background:color-mix(in srgb,var(--remote-accent) 8%,#07131f)}
+#remote-view iframe[hidden],#remote-mobile[hidden]{display:none!important}
+#remote-layout {min-height:36px;padding:5px 12px;white-space:nowrap}
