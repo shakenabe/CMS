@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>CMS Music · Motion</title>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;600;800&amp;family=Noto+Serif+JP:wght@500;700;900&amp;family=Oswald:wght@500;700&amp;family=Rajdhani:wght@500;700&amp;display=swap">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../legacy-base.css?v=2026092401">
+    <link rel="stylesheet" href="../redesign.css?v=2026092401">
+    <link rel="stylesheet" href="../desktop-workspace.css?v=2026103101">
+    <link rel="stylesheet" href="../remote-host.css?v=2026103101">
+    <link rel="stylesheet" href="../player-studio.css?v=2026103101">
+    <link rel="stylesheet" href="../experience-v3.css?v=2026111101">
+<link rel="stylesheet" href="motion.css?v=2">
+    <script type="importmap">{"imports":{"../firebase-auth-route.mjs":"./firebase-auth-route.mjs"}}</script>
+</head>
+<body class="theme-modern is-pc">
+
+    <!-- ポケットモード（疑似バックグラウンド）オーバーレイ -->
+    <div id="pocket-overlay" class="hidden">
+        <div class="pocket-hint" id="pocket-hold-status" aria-live="polite"><i class="fas fa-lock"></i> 2秒長押し または 上スワイプで解除</div>
+        <div class="pocket-content" id="pocket-content">
+            <div id="pocket-clock-container" style="margin-bottom: 20px;">
+                <div id="pocket-clock-text" class="theme-text digital1" style="font-size: 4rem;">00:00</div>
+                <div id="pocket-date-text" class="pocket-date-text">----/--/--</div>
+                <div id="pocket-analog-clock" class="analog-clock hidden">
+                    <div class="hand hour-hand"></div>
+                    <div class="hand minute-hand"></div>
+                    <div class="hand second-hand"></div>
+                    <div class="center-dot"></div>
+                </div>
+            </div>
+            
+            <img id="pocket-art" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>">
+            <div id="pocket-title-group" class="pocket-title-group">
+                <span class="pocket-now-label">NOW PLAYING</span>
+                <h2 id="pocket-title" class="theme-text" style="text-align: center; margin-top: 15px; font-size: 1.2rem; padding: 0 20px;">未再生</h2>
+                <p id="pocket-artist" class="pocket-artist">---</p>
+            </div>
+            
+            <div class="progress-area" id="pocket-progress-area" style="width: 80%; max-width: 300px; margin-top: 15px;">
+                <span id="pocket-time-current" class="time-text">0:00</span>
+                <div class="progress-container" id="pocket-progress-container"><div class="progress-bar" id="pocket-progress-bar"></div></div>
+                <span id="pocket-time-duration" class="time-text">0:00</span>
+            </div>
+            <div class="pocket-controls" id="pocket-controls" aria-label="ロック画面の再生操作">
+                <button id="pocket-btn-prev" type="button" aria-label="前の曲"><i class="fas fa-backward-step"></i></button>
+                <button id="pocket-btn-play" type="button" class="pocket-play-btn" aria-label="再生・一時停止"><i class="fas fa-play" id="pocket-play-icon"></i></button>
+                <button id="pocket-btn-next" type="button" aria-label="次の曲"><i class="fas fa-forward-step"></i></button>
+            </div>
+            <aside id="pocket-next-panel" class="pocket-next-panel" aria-label="次に再生する曲">
+                <div class="pocket-next-heading">NEXT</div>
+                <button id="pocket-next-item-1" type="button" class="pocket-next-item" data-queue-offset="1">
+                    <img alt="" loading="lazy"><span><strong>次の曲はありません</strong><small>---</small></span>
+                </button>
+                <button id="pocket-next-item-2" type="button" class="pocket-next-item" data-queue-offset="2">
+                    <img alt="" loading="lazy"><span><strong>次の曲はありません</strong><small>---</small></span>
+                </button>
+                <label class="pocket-quick-slider" for="pocket-volume-slider"><span aria-hidden="true"><i class="fas fa-volume-high"></i></span><input id="pocket-volume-slider" type="range" min="0" max="100" step="1" value="100" aria-label="音量"><output id="pocket-volume-value">100%</output></label>
+                <label class="pocket-quick-slider" for="pocket-panel-opacity-slider"><span aria-hidden="true"><i class="fas fa-eye"></i></span><input id="pocket-panel-opacity-slider" type="range" min="0" max="100" step="1" value="28" aria-label="操作パネルの背景透過"><output id="pocket-panel-opacity-value">28%</output></label>
+            </aside>
+            <button id="pocket-unlock-btn" type="button" class="pocket-unlock-btn"><i class="fas fa-unlock"></i> ロック解除</button>
+        </div>
+        <button id="pocket-layout-done" type="button" class="theme-btn hidden"><i class="fas fa-check"></i> 調整を完了して設定に戻る</button>
+    </div>
+
+    <div id="import-screen" class="overlay-screen">
+        <div class="start-content panel-glass">
+            <div class="motion-wordmark">/// CMS MUSIC　/　MOTION</div>
+            <h1 class="theme-text" style="margin-top:0;">CMS Web Player</h1>
+            <p>Google接続でライブラリを読み込めます。<br><span style="font-size:0.8rem; opacity:0.8;">JSON読み込みも手動取り込み・復旧用として利用できます。</span></p>
+            <label for="import-json" class="custom-file-upload theme-btn"><i class="fas fa-file-import"></i> ファイルを選択</label>
+            <input type="file" id="import-json" accept=".json">
+            <button id="btn-cloud-login" class="theme-btn cloud-btn"><i class="fas fa-cloud"></i> Googleでクラウド読込</button>
+            <button id="btn-cloud-connect-auto" class="theme-btn cloud-btn" type="button">Google接続して自動読み込みをON</button>
+            <div id="cloud-status-start" class="cloud-status">Firebase: 未接続（JSONのみでも利用できます）</div>
+            <a href="../" class="motion-return">← 従来版に戻る</a>
+        </div>
+    </div>
+
+    <div id="ready-screen" class="overlay-screen hidden">
+        <div class="start-content panel-glass" style="text-align: center;">
+            <h2 class="theme-text" style="margin-top:0;">準備完了</h2>
+            <p>データの読み込みが完了しました。</p>
+            <button class="btn-start theme-btn" id="btn-user-start"><i class="fas fa-play"></i> 再生画面を開く</button>
+            <a href="../" class="motion-return">← 従来版に戻る</a>
+        </div>
+    </div>
+
+    <div id="main-app" class="hidden">
+        <header id="pc-appbar" class="panel-glass" aria-label="CMSメインツールバー">
+            <div class="pc-appbar-brand">
+                <strong>TUBENICO</strong>
+                <span>MEDIA LIBRARY</span>
+            </div>
+            <div class="pc-appbar-context" aria-live="polite">
+                <span>LIBRARY</span>
+                <strong id="pc-current-folder-name">すべてのアイテム</strong>
+                <small id="pc-current-folder-count">--件</small>
+            </div>
+            <div class="pc-appbar-actions">
+                <label class="pc-search-field">
+                    <i class="fas fa-search" aria-hidden="true"></i>
+                    <input id="pc-search-box" type="search" placeholder="曲名・投稿者・タグを検索" aria-label="曲名・投稿者・タグを検索">
+                </label>
+                <button id="pc-stats-button" type="button" aria-label="履歴・統計を開く" title="履歴・統計"><i class="fas fa-chart-column"></i></button>
+                <button id="pc-settings-button" type="button" aria-label="設定を開く" title="設定"><i class="fas fa-cog"></i></button>
+            </div>
+        </header>
+        <main class="widget-container" id="widget-container">
+            <!-- 左ペイン: PC固定レイアウト用 -->
+            <div id="left-pane" class="pc-column">
+                <div id="widget-clock" class="panel-glass">
+                    <div class="clock-inner">
+                        <div id="clock-date">----/--/--</div>
+                        <div id="clock-time" class="theme-text">00:00:00</div>
+                        <div id="analog-clock" class="analog-clock hidden">
+                            <div class="hand hour-hand"></div>
+                            <div class="hand minute-hand"></div>
+                            <div class="hand second-hand"></div>
+                            <div class="center-dot"></div>
+                        </div>
+                    </div>
+                    <div id="list-toggle-wrapper"><button id="btn-toggle-list"><i class="fas fa-list"></i> <span id="toggle-list-text">リストを表示</span></button></div>
+                </div>
+
+                <div id="widget-player" class="panel-glass">
+                    <div id="player-container"></div>
+                </div>
+
+                <div id="widget-controls" class="panel-glass">
+                    <div class="player-controls-inner">
+                        <img id="widget-art" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/>" class="widget-art">
+                        <div class="widget-info-container">
+                            <div class="motion-head">
+                                <button id="motion-open" type="button" aria-haspopup="dialog" aria-label="再生パネルのテーマと演出"><span id="motion-name">HOLO</span> ▾</button>
+                                <span id="motion-status">待機中</span>
+                                <a href="../" class="motion-return">← 従来版に戻る</a>
+                            </div>
+                            <div class="widget-info overflow-hidden">
+                                <div class="marquee-wrapper"><h2 id="widget-title" class="theme-text marquee-content">未再生</h2></div>
+                                <div class="marquee-wrapper"><p id="widget-artist" class="marquee-content">---</p></div>
+                            </div>
+                            <canvas id="motion-strip" aria-hidden="true"></canvas>
+                            <div class="progress-area">
+                                <span id="time-current" class="time-text">0:00</span>
+                                <div class="progress-container" id="progress-container"><div class="progress-bar" id="progress-bar"></div></div>
+                                <span id="time-duration" class="time-text">0:00</span>
+                            </div>
+                            <div class="widget-controls">
+                                <div class="controls-main">
+                                    <button id="widget-btn-prev" type="button" aria-label="前の曲" title="前の曲"><i class="fas fa-backward-step"></i></button>
+                                    <button id="widget-btn-play" type="button" class="play-btn theme-btn" aria-label="再生" title="再生"><i class="fas fa-play" id="widget-play-icon"></i></button>
+                                    <button id="widget-btn-next" type="button" aria-label="次の曲" title="次の曲"><i class="fas fa-forward-step"></i></button>
+                                </div>
+                                <div class="control-tools">
+                                    <button id="btn-add-video-url" class="control-tool-btn" aria-label="URLから動画を追加"><i class="fas fa-plus"></i></button>
+                                    <button id="btn-pocket-mode" class="control-tool-btn" aria-label="画面ロック"><i class="fas fa-lock"></i></button>
+                                    <button id="btn-open-settings" class="settings-btn control-tool-btn" aria-label="設定"><i class="fas fa-cog"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="widget-folder-list-wrapper" class="panel-glass">
+                    <div class="pc-section-heading">
+                        <span>LIBRARY CHANNELS</span>
+                        <small>フォルダを選択</small>
+                    </div>
+                    <div class="w-folder-list" id="widget-folder-list"></div>
+                </div>
+            </div>
+
+
+            <!-- 右ペイン: ライブラリ -->
+            <div id="right-pane" class="pc-column">
+                <div id="widget-library" class="panel-glass">
+                    <div id="mobile-list-fullscreen-header" class="hidden">
+                        <span class="fs-title"><i class="fas fa-list"></i> 動画リスト <small>上端で下へ引くと閉じます</small></span>
+                        <button id="mobile-list-close-btn" type="button" aria-label="動画リストを閉じる"><i class="fas fa-chevron-down"></i> 完了</button>
+                    </div>
+
+                    <div id="mobile-tools-wrapper">
+                        <div class="m-folder-header">
+                            <div class="m-play-btn-circle" onclick="togglePlay()" role="button" tabindex="0" aria-label="再生・一時停止"><i class="fas fa-pause" id="m-header-play-icon"></i></div>
+                            <div class="m-folder-info" id="btn-open-mobile-folder" role="button" tabindex="0" aria-label="フォルダを選択">
+                                <span id="current-folder-name">All <i class="fas fa-chevron-down" style="font-size: 0.8rem; opacity: 0.7; margin-left: 5px;"></i></span>
+                                <span id="current-folder-count">--件のアイテム</span>
+                            </div>
+                            <button id="btn-toggle-mobile-nav" type="button" aria-label="検索・並び替え・統計を表示" title="検索・並び替え・統計"><i class="fas fa-filter"></i></button>
+                        </div>
+                    </div>
+
+                    <div id="library-nav-wrapper" class="panel-glass">
+                        <div class="controls-wrapper">
+                            <button id="btn-open-stats" class="theme-btn stats-toolbar-btn" type="button" title="履歴・統計"><i class="fas fa-chart-column"></i><span>統計</span></button>
+                            <label class="filter-option"><input type="checkbox" id="exclude-nico"> ニコニコ動画を除外</label>
+                            <button id="vocaloid-group-back" class="theme-btn hidden" type="button" title="ボカログループ一覧へ戻る"><cms-icon name="back"></cms-icon></button>
+                            <select id="vocaloid-group-mode" class="widget-search hidden" title="ボカロ / Kiite の分け方">
+                                <option value="videos">動画一覧</option>
+                                <option value="uploader">投稿者別</option>
+                                <option value="channel">チャンネル別</option>
+                            </select>
+                            <select id="widget-sort-select" class="widget-search">
+                                <option value="custom">カスタム順</option><option value="newest">新しい順</option><option value="oldest">古い順</option><option value="playCount_desc">再生数順</option><option value="recommended">おすすめ順</option>
+                            </select>
+                            <input type="text" id="widget-search-box" class="widget-search" placeholder="曲名・投稿者・タグを検索" aria-label="曲名・投稿者・タグを検索">
+                        </div>
+                    </div>
+
+                    <div id="recommendation-toolbar-slot" aria-label="おすすめ・スマート選曲"></div>
+                    <div class="library-lists-container">
+                <div id="widget-track-list-wrapper" class="panel-glass">
+                            <div class="pc-track-heading">
+                                <strong id="current-folder-title">すべてのアイテム</strong>
+                                <small id="pc-track-folder-count">--件のアイテム</small>
+                            </div>
+                            <div class="w-track-list" id="widget-track-list"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div id="desktop-pane-resizer" role="separator" aria-orientation="vertical" aria-label="プレーヤーと動画一覧の幅を調整" tabindex="0"></div>
+        </main>
+    </div>
+
+    <!-- スマホ用フォルダ選択 -->
+    <div id="mobile-folder-modal" class="overlay-screen hidden" style="z-index: 9500; align-items: flex-end;">
+        <div class="panel-glass settings-window" role="dialog" aria-modal="true" aria-labelledby="mobile-folder-title" style="width: 100%; max-width: none; max-height: 75vh; padding: 0; display: flex; flex-direction: column; border-bottom-left-radius: 0; border-bottom-right-radius: 0;">
+            <div id="mobile-folder-title" style="padding: 15px; text-align: center; border-bottom: 1px solid var(--border-color); font-weight: bold; font-size: 1.2rem;">フォルダを選択</div>
+            <div id="mobile-folder-list-modal" style="overflow-y: auto; flex: 1;"></div>
+            <div style="padding: 15px;"><button id="btn-close-folder-modal" class="theme-btn" style="width: 100%; padding: 15px; border-radius: 30px; font-size: 1.1rem;">閉じる</button></div>
+        </div>
+    </div>
+
+    <!-- 設定モーダル -->
+    <div id="add-video-modal" class="overlay-screen hidden" style="z-index: 10000;">
+        <div class="url-add-dialog panel-glass" role="dialog" aria-modal="true" aria-labelledby="add-video-title">
+            <h2 id="add-video-title"><i class="fas fa-link"></i> URLから動画を追加</h2>
+            <p>動画URLを入力すると、タイトル・投稿者・サムネイルを取得してCMSへ追加します。</p>
+            <label>動画URL
+                <input id="add-video-url-input" class="widget-search" type="url" placeholder="https://www.youtube.com/watch?v=..." aria-describedby="add-video-status">
+            </label>
+            <label>追加先フォルダ
+                <select id="add-video-folder-select" class="widget-search"></select>
+            </label>
+            <div id="add-video-status" class="url-add-status" role="status" aria-live="polite"></div>
+            <div class="url-add-actions">
+                <button id="btn-add-video-cancel" type="button">キャンセル</button>
+                <button id="btn-add-video-submit" type="button" class="theme-btn">情報取得＋追加</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="stats-modal" class="overlay-screen hidden" style="z-index: 9900;">
+        <section class="panel-glass stats-window" role="dialog" aria-modal="true" aria-labelledby="stats-title">
+            <header class="stats-header">
+                <div>
+                    <h2 id="stats-title" class="theme-text"><i class="fas fa-chart-column"></i> 履歴・統計</h2>
+                    <p id="stats-source-status">現在のライブラリから集計しています</p>
+                </div>
+                <div class="stats-header-actions">
+                    <button id="btn-export-analysis-json" class="theme-btn" type="button" title="最新の分析用JSONをダウンロード"><cms-icon name="data"></cms-icon> 分析JSONを保存</button>
+                    <button id="btn-refresh-stats" class="theme-btn" type="button" title="履歴を取得して統計を更新"><cms-icon name="refresh"></cms-icon> 統計を更新</button>
+                    <button id="btn-close-stats" type="button" aria-label="統計画面を閉じる"><i class="fas fa-xmark"></i></button>
+                </div>
+            </header>
+            <p id="analysis-export-status" class="analysis-export-status" role="status" aria-live="polite">分析用JSONはブラウザのダウンロード先へ保存します。「更新」は統計表示だけを更新します。</p>
+            <div class="stats-scroll-area">
+                <div id="stats-summary-grid" class="stats-summary-grid"></div>
+                <div id="stats-highlight-grid" class="stats-highlight-grid"></div>
+                <div class="stats-layout-grid">
+                    <section class="stats-panel stats-activity-panel"><h3>直近14日の再生推移</h3><div id="stats-daily-chart" class="stats-daily-chart"></div></section>
+                    <section class="stats-panel"><h3>サイト別</h3><div id="stats-site-list" class="stats-ranked-list"></div></section>
+                    <section class="stats-panel"><h3>フォルダ別 上位10件</h3><div id="stats-folder-list" class="stats-ranked-list"></div></section>
+                    <section class="stats-panel"><h3>投稿者・チャンネル別 上位10件</h3><div id="stats-channel-list" class="stats-ranked-list"></div></section>
+                    <section class="stats-panel"><h3>曜日 × 時間帯</h3><div id="stats-heatmap" class="stats-heatmap" role="img" aria-label="曜日と時間帯別の再生回数"></div></section>
+                    <section class="stats-panel"><h3>よく再生した動画</h3><div id="stats-top-list" class="stats-top-list"></div></section>
+                    <section class="stats-panel stats-recent-panel"><h3>最近の再生履歴</h3><div id="stats-recent-list" class="stats-recent-list"></div></section>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <div id="settings-modal" class="overlay-screen hidden" style="z-index: 9999;">
+        <div class="panel-glass settings-window" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+            <h2 id="settings-title" class="theme-text" style="margin-top:0; padding-bottom:5px;"><i class="fas fa-cog"></i> システム設定</h2>
+            <div class="settings-tabs">
+                <button class="tab-btn active" data-tab="basic">基本設定</button>
+                <button class="tab-btn" data-tab="smart">スマート選曲</button>
+                <button class="tab-btn" data-tab="advanced">詳細設定</button>
+            </div>
+
+            <div class="setting-scroll-area">
+                <!-- 基本設定タブ -->
+                <div id="tab-basic" class="tab-content active">
+                    <div class="setting-row"><span>この端末の名前</span><input id="set-device-name" class="widget-search" type="text" maxlength="60" autocomplete="off"></div>
+                    <p class="device-settings-note">端末専用：テーマ・配色・背景・音量・配置 ／ アカウントで共有：曲・フォルダ・★・履歴。Firebaseの更新でも、この端末の表示設定を保持します。</p>
+                    <div class="setting-group" id="settings-data-management">
+                        <h3>データ管理・更新</h3>
+                        <p class="setting-help">AI分析用：動画タイトル・URL・再生回数・所属フォルダ（複数対応）と再生履歴を書き出します。内部管理IDや接続設定は含みません。復元用バックアップとは別のファイルです。</p>
+                        <button id="btn-settings-export-analysis-json" type="button" class="theme-btn">AI分析用JSONを書き出す</button>
+                        <p id="settings-analysis-export-status" class="setting-help" role="status" aria-live="polite">ブラウザのダウンロード先へ保存します。</p>
+                    </div>
+                    <div class="setting-section-label"><strong>表示と並び順</strong><span>日常的に変更する項目です</span></div>
+                    <div class="setting-row">
+                        <label>テーマ</label>
+                        <select id="set-theme" class="widget-search"><option value="sf">SF</option><option value="modern">現代風</option><option value="nerv">EVA風</option></select>
+                    </div>
+                    <div class="setting-row">
+                        <label>カラーモード</label>
+                        <select id="set-color-mode" class="widget-search">
+                            <option value="system">端末設定に合わせる</option>
+                            <option value="dark">Dark</option>
+                            <option value="light">Light</option>
+                        </select>
+                    </div>
+                    <div class="setting-row" style="margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <label>デフォルトのソート順</label>
+                        <select id="set-default-sort" class="widget-search">
+                            <option value="custom">カスタム順</option>
+                            <option value="newest">新しい順</option>
+                            <option value="oldest">古い順</option>
+                            <option value="playCount_desc">再生数順</option>
+                            <option value="recommended">おすすめ順</option>
+                        </select>
+                    </div>
+
+                    <div class="setting-row" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-color);">
+                        <label style="color: #ffaa00;"><input type="checkbox" id="set-data-saver"> <cms-icon name="data"></cms-icon>データセーバー (低画質再生)</label>
+                        <span style="font-size:0.75rem; opacity:0.8;">※ニコニコ動画等、仕様上画質が自動調整される場合があります</span>
+                    </div>
+                    <div class="setting-section-label"><strong>再生と一覧</strong><span>通信量・表示要素・前回位置を調整します</span></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-performance-mode"> <cms-icon name="performance"></cms-icon>軽量化 (動作を軽くする)</label></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-music-mode"> <cms-icon name="music"></cms-icon>音楽モード（サムネイルを中心に表示）</label></div>
+                    <div class="setting-section-label"><strong>おすすめ選曲</strong><span>ボタンから選曲を始める方法を選べます</span></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-recommendation-enabled"> おすすめ選曲を有効にする</label></div>
+                    <div class="setting-row">
+                        <label for="set-recommendation-behavior">おすすめボタンの動作</label>
+                        <select id="set-recommendation-behavior" class="widget-search"><option value="panel">選曲画面を開いて選ぶ</option><option value="play">設定した条件を確認してスマート再生</option></select>
+                        <label for="set-recommendation-scope">スマート再生の対象</label>
+                        <select id="set-recommendation-scope" class="widget-search"><option value="library">全ライブラリ</option><option value="currentFolder">現在表示しているフォルダ</option><option value="favorites">★ お気に入りだけ</option><option value="vocaloid">ボカロ / Kiite 判定済み</option></select>
+                        <label for="set-recommendation-profile">選曲の傾向</label>
+                        <select id="set-recommendation-profile" class="widget-search"><option value="standard">バランスよく</option><option value="stable">いつもの曲中心</option><option value="explore">まだ聴いていない曲多め</option><option value="rediscover">久しぶりの曲多め</option></select>
+                        <label for="set-recommendation-length">生成する曲数</label>
+                        <input id="set-recommendation-length" type="number" min="1" max="200" value="20" class="widget-search">
+                        <label for="set-recommendation-mode">選曲モード</label>
+                        <select id="set-recommendation-mode" class="widget-search"><option value="smartRandom">好みと未再生曲を混ぜる</option><option value="uniformRandom">全曲を均等に選ぶ</option></select>
+                        <label><input id="set-recommendation-confirm" type="checkbox" checked> スマート再生の前に確認する</label>
+                        <label for="set-recommendation-excluded-tags">選曲から除外するタグ</label>
+                        <textarea id="set-recommendation-excluded-tags" class="widget-search" rows="2" maxlength="12100" placeholder="例: 音MAD, 作業用BGM"></textarea>
+                        <small>カンマ・読点・改行で区切って指定（最大100タグ）。タグ名が一致する動画を、おすすめ・新しい自動選曲から外します。元の動画や再生中の曲は削除しません。</small>
+                        <label for="set-recommendation-excluded-folders">選曲から除外するフォルダ</label>
+                        <select id="set-recommendation-excluded-folders" class="widget-search" multiple size="5" aria-label="選曲から除外するフォルダ"></select>
+                        <small>複数選択できます（PCはCtrl / Shift）。一つでも選択フォルダに属する曲を、同じURLの別登録も含めて除外します。元の曲や再生中のキューは変更しません。</small>
+                        <span style="font-size:0.75rem; opacity:0.8;">再生中の曲順は「LIBRARY CHANNELS」で確認できます。選曲画面の「選曲設定」も同じ設定です。確認をOFFにしたスマート再生は保存した条件で直ちに再生を切り替えます。</span>
+                    </div>
+                    <div class="setting-row">
+                        <label><input type="checkbox" id="set-vocaloid-collection"> <cms-icon name="music"></cms-icon>ボカロ / Kiite 専用一覧を表示</label>
+                        <span style="font-size:0.75rem; opacity:0.8;">拡張機能版でKiite照合した判定をFirebase経由で表示し、動画一覧・投稿者別・チャンネル別に切り替えられます。<a href="https://kiite.jp/" target="_blank" rel="noopener noreferrer">Kiiteを開く</a></span>
+                    </div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-resume-last-playback"> 前回のフォルダ・曲から再開する</label></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-show-thumbnails"> <cms-icon name="image"></cms-icon>サムネイルを表示</label></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-show-clock"> <cms-icon name="clock"></cms-icon>時計を表示</label></div>
+                </div>
+
+                <div id="tab-smart" class="tab-content">
+                    <div class="setting-row"><label><input type="checkbox" id="set-show-recommendation-launcher"> 選曲ツールバーを表示する</label><span class="setting-help">非表示でも、このタブから選曲条件を変更できます。</span></div>
+                </div>
+
+                <!-- 詳細設定タブ -->
+               <div id="tab-advanced" class="tab-content">
+                    <div class="setting-section-label"><strong>画面モード</strong><span>端末別レイアウトとウィンドウ配置</span></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-pocket-always-on"> <cms-icon name="mobile"></cms-icon>ポケットモードの情報を常時表示</label></div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-pocket-swipe-unlock"> <cms-icon name="mobile"></cms-icon>ポケットモード上スワイプ解除を有効</label></div>
+                    <div class="setting-row">
+                        <label>ロック画面の表示方法</label>
+                        <select id="set-pocket-fullscreen-mode" class="widget-search">
+                            <option value="browser">ブラウザ全画面</option>
+                            <option value="overlay">画面内フル表示</option>
+                        </select>
+                    </div>
+                    <div class="setting-row"><label><input type="checkbox" id="set-force-pc-layout"> <cms-icon name="desktop"></cms-icon>モバイル版レイアウトを無効化 (常にPC表示)</label></div>
+                    <div class="setting-row">
+                        <label><input type="checkbox" id="set-window-mode"> <cms-icon name="window"></cms-icon>ウィンドウモード (パネル自由配置・サイズ変更)</label>
+                        <button id="btn-reset-window" class="theme-btn" style="padding: 5px; font-size:0.8rem; margin-top:5px; width:150px;">配置をリセット</button>
+                    </div>
+                    <div class="setting-section-label settings-pc-only"><strong>PCレイアウトのサイズ</strong><span>PC表示のパネル幅・高さを調整</span></div>
+                    <div class="setting-row desktop-size-settings">
+                        <label for="set-desktop-folder-width">フォルダ一覧の幅: <output id="desktop-folder-width-value">260px</output></label>
+                        <input type="range" id="set-desktop-folder-width" min="200" max="420" step="10" value="260">
+                        <label for="set-desktop-player-width">プレーヤー列の幅: <output id="desktop-player-width-value">480px</output></label>
+                        <input type="range" id="set-desktop-player-width" min="200" max="900" step="10" value="480">
+                        <label for="set-desktop-player-height">プレーヤーの高さ: <output id="desktop-player-height-value">360px</output></label>
+                        <input type="range" id="set-desktop-player-height" min="160" max="900" step="10" value="360">
+                        <label for="set-desktop-controls-height">再生コントロールの高さ: <output id="desktop-controls-height-value">200px</output></label>
+                        <input type="range" id="set-desktop-controls-height" min="120" max="320" step="10" value="200">
+                        <label for="set-desktop-track-height">動画行の高さ: <output id="desktop-track-height-value">76px</output></label>
+                        <input type="range" id="set-desktop-track-height" min="56" max="120" step="2" value="76">
+                    </div>
+
+                    <div class="setting-row" style="margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <label><input type="checkbox" id="set-use-firebase"> <cms-icon name="cloud"></cms-icon>Firebaseから自動読込する（再生回数・履歴は差分同期）</label>
+                        <div id="cloud-status-settings" class="cloud-status" data-sync-state="warning">ライブラリ同期: 未接続</div>
+                        <div id="cloud-history-status-settings" class="cloud-status" data-sync-state="warning">再生履歴同期: 未接続</div>
+                        <div style="display:flex; gap:10px; margin-top:5px; flex-wrap:wrap;">
+                            <button id="btn-cloud-login-settings" class="theme-btn cloud-action">Googleログイン</button>
+                            <button id="btn-cloud-connect-auto-settings" class="theme-btn cloud-action" type="button">Google接続＋自動読み込みON</button>
+                            <button id="btn-load-firebase" class="theme-btn cloud-action">クラウド再読込</button>
+                            <button id="btn-cloud-signout" class="theme-btn cloud-action">ログアウト</button>
+                        </div>
+                    </div>
+
+                    <div class="setting-section-label"><strong>配色と背景</strong><span>テーマを保ったまま文字・枠・背景を調整します</span></div>
+                    <div class="setting-row" style="margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <label><input type="checkbox" id="set-use-custom-color"> カスタムカラーを有効にする</label>
+                    </div>
+                    <div class="setting-row">
+                        <label for="set-custom-color-scope">カスタムカラーの適用範囲</label>
+                        <select id="set-custom-color-scope"><option value="main">再生・ライブラリ画面のみ</option><option value="all">設定・選曲・履歴統計にも適用</option></select>
+                    </div>
+                    <div class="setting-row" style="display: flex; flex-direction: row; gap: 15px;">
+                        <div style="flex:1;"><label>文字色</label><input type="color" id="set-accent-color" value="#00aaff"></div>
+                        <div style="flex:1;"><label>枠線の色</label><input type="color" id="set-border-color" value="#ffffff"></div>
+                    </div>
+                    <div class="setting-row">
+                        <label><input type="checkbox" id="set-custom-panel-color"> パネルの基調色を指定する</label>
+                        <input type="color" id="set-blur-base-color" value="#000000">
+                        <span class="setting-help">OFFではテーマの色を使用します。背景の種類と透明度は別に設定できます。</span>
+                    </div>
+                    <div class="setting-group window-style-settings">
+                        <h3>ウィンドウモードの外観</h3>
+                        <label><input type="checkbox" id="set-custom-window-color"> ウィンドウ内の色を指定する</label>
+                        <div class="setting-row window-color-grid">
+                            <div><label>ウィンドウ内の色</label><input type="color" id="set-window-panel-color" value="#000000"></div>
+                            <div><label>内側の透明度: <span id="window-panel-alpha-val">55</span>%</label><input type="range" id="set-window-panel-alpha" min="10" max="100" value="55"></div>
+                        </div>
+                    </div>
+                    <div class="setting-row" style="display: flex; flex-direction: row; gap: 15px; margin-top: 10px;">
+                        <div style="flex:1;"><label>文字サイズ: <span id="font-val">100</span>%</label><input type="range" id="set-font-size" min="80" max="150" step="5" value="100"></div>
+                        <span style="flex:1; font-size:0.75rem; opacity:0.8;">PC版の左右幅は、画面中央の境界をドラッグして調整します。</span>
+                    </div>
+                    <div class="setting-row" style="margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <label>背景画像 (写真等)</label>
+                        <div style="display:flex; gap:10px;">
+                            <input type="file" id="set-bg-img" accept="image/*" style="font-size:0.8rem; flex:1;">
+                            <button id="btn-clear-bg" class="theme-btn" style="padding: 5px 10px; font-size:0.8rem;">クリア</button>
+                        </div>
+                    </div>
+                    <div class="setting-row" style="display: flex; flex-direction: row; gap: 10px; margin-top: 5px;">
+                        <div style="flex:1;"><label>表示位置</label><select id="set-bg-position" class="widget-search" style="width:100%; font-size:0.8rem;"><option value="center">中央</option><option value="top">上</option><option value="bottom">下</option></select></div>
+                        <div style="flex:1;"><label>サイズ</label><select id="set-bg-size" class="widget-search" style="width:100%; font-size:0.8rem;"><option value="cover">全画面カバー</option><option value="contain">全体を収める</option></select></div>
+                    </div>
+                    <div class="setting-row">
+                        <button id="btn-edit-bg-position" type="button" class="theme-btn" style="width:100%; padding:10px;">背景位置調整</button>
+                        <span style="font-size:0.75rem; opacity:0.8;">画面上で長押し/ドラッグして背景位置を調整します。通常画面とロック画面で共通です。</span>
+                    </div>
+                    <div class="setting-row" style="margin-top: 10px;">
+                        <label>透明度 (100:透明 / 0:ぼかし最大): <span id="op-val">50</span></label>
+                        <input type="range" id="set-opacity" min="0" max="100" step="1" value="50">
+                    </div>
+                    <div class="setting-row" style="margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <label>PC版 時計スタイル</label>
+                        <select id="set-clock-type" class="widget-search">
+                            <option value="digital1">デジタル 1 (標準)</option>
+                            <option value="digital2">デジタル 2 (7セグ風)</option>
+                            <option value="analog">アナログ時計</option>
+                        </select>
+                    </div>
+                    <div class="setting-section-label"><strong>時計とロック画面</strong><span>ポケット表示の要素・位置・大きさ</span></div>
+                    <div class="setting-row" style="margin-top: 10px;">
+                        <label>ロック画面(ポケット) 時計スタイル</label>
+                        <select id="set-pocket-clock-type" class="widget-search">
+                            <option value="digital1">デジタル 1 (標準)</option>
+                            <option value="digital2">デジタル 2 (7セグ風)</option>
+                            <option value="analog">アナログ時計</option>
+                            <option value="none">非表示</option>
+                        </select>
+                    </div>
+                    <div class="setting-group pocket-layout-settings">
+                        <h3>ロック画面の背景・レイアウト</h3>
+                        <div class="setting-row"><label><input type="checkbox" id="set-pocket-use-background"> 通常画面と同じ背景画像を表示</label></div>
+                        <div class="setting-row"><label>背景の暗さ: <span id="pocket-dim-val">35</span>%</label><input type="range" id="set-pocket-bg-dim" min="0" max="90" value="35"></div>
+                        <div class="setting-row"><label><input type="checkbox" id="set-pocket-bg-manual"> ロック画面の背景位置・拡大率を手動調整</label></div>
+                        <div class="setting-row window-color-grid">
+                            <div><label>背景X: <span id="pocket-bg-x-val">50</span>%</label><input type="range" id="set-pocket-bg-x" min="0" max="100" value="50"></div>
+                            <div><label>背景Y: <span id="pocket-bg-y-val">50</span>%</label><input type="range" id="set-pocket-bg-y" min="0" max="100" value="50"></div>
+                            <div><label>背景拡大: <span id="pocket-bg-scale-val">100</span>%</label><input type="range" id="set-pocket-bg-scale" min="50" max="250" value="100"></div>
+                        </div>
+                        <div class="pocket-visible-grid">
+                            <label><input type="checkbox" id="set-pocket-show-clock"> 時計</label>
+                            <label><input type="checkbox" id="set-pocket-show-art"> サムネイル</label>
+                            <label><input type="checkbox" id="set-pocket-show-title"> 曲名</label>
+                            <label><input type="checkbox" id="set-pocket-show-progress"> 進捗</label>
+                            <label><input type="checkbox" id="set-pocket-show-controls"> 再生操作</label>
+                            <label><input type="checkbox" id="set-pocket-show-unlock"> 解除ボタン</label>
+                        </div>
+                        <div class="setting-row window-color-grid">
+                            <div><label>時計サイズ: <span id="pocket-scale-clock-val">100</span>%</label><input type="range" id="set-pocket-scale-clock" min="50" max="180" value="100"></div>
+                            <div><label>サムネサイズ: <span id="pocket-scale-art-val">100</span>%</label><input type="range" id="set-pocket-scale-art" min="50" max="180" value="100"></div>
+                            <div><label>曲名サイズ: <span id="pocket-scale-title-val">100</span>%</label><input type="range" id="set-pocket-scale-title" min="50" max="180" value="100"></div>
+                            <div><label>進捗サイズ: <span id="pocket-scale-progress-val">100</span>%</label><input type="range" id="set-pocket-scale-progress" min="50" max="180" value="100"></div>
+                            <div><label>操作部サイズ: <span id="pocket-scale-controls-val">100</span>%</label><input type="range" id="set-pocket-scale-controls" min="50" max="180" value="100"></div>
+                            <div><label>解除サイズ: <span id="pocket-scale-unlock-val">100</span>%</label><input type="range" id="set-pocket-scale-unlock" min="50" max="180" value="100"></div>
+                        </div>
+                        <div class="pocket-layout-buttons">
+                            <button id="btn-edit-pocket-layout" type="button" class="theme-btn">画面上で配置を編集</button>
+                            <button id="btn-reset-pocket-layout" type="button">標準配置へ戻す</button>
+                        </div>
+                        <span class="setting-help">配置編集では各要素をドラッグ／タッチ移動できます。端末サイズが変わっても画面内に収まる比率で保存します。</span>
+                    </div>
+                    <div class="setting-section-label"><strong>再生補助</strong><span>サイトごとの音量差を調整します</span></div>
+                    <div class="setting-row" style="margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <label>ニコニコ音量ブースト: <span id="boost-val">1.0</span>x</label>
+                        <input type="range" id="set-nico-boost" min="1" max="5" step="0.5" value="1">
+                        <span style="font-size:0.75rem; opacity:0.8;">※ブラウザの制約上、YouTubeの基本音量を相対的に下げることでブーストをシミュレートします。</span>
+                    </div>
+                </div>
+            </div>
+
+            <p class="device-settings-note">表示・背景・音量・配置はこのブラウザに保存され、Firebaseの自動読込では上書きされません。</p>
+            <label class="device-settings-note">JSONからこの端末の設定を復元 <input id="restore-device-settings" type="file" accept=".json"></label>
+            <div id="settings-save-status" class="settings-save-status" role="status" aria-live="polite">変更はありません</div>
+            <div class="settings-actions">
+                <button id="btn-save-settings" class="theme-btn" style="flex:1;" disabled>保存して適用</button>
+                <button id="btn-reset-settings" class="settings-danger-btn">初期化</button>
+                <button id="btn-close-settings" class="settings-cancel-btn">キャンセル</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="../cms-icons.js?v=2026103101"></script>
+    <script src="../ui-feedback.js?v=2026090601"></script>
+    <script type="module" src="../firebase-web.js?v=2026103101"></script>
+    <script src="../state-policy.js?v=2026103101"></script>
+    <script src="../ui-runtime.js?v=2026100801"></script>
+    <script src="../shared/recommendation-engine.js?v=2026101201"></script>
+    <script src="../recommendation-order.js?v=2026110101"></script>
+    <script src="../shared/recommendation-cloud.js?v=2026111003"></script>
+    <script src="../recommendation-store-web.js?v=2026111003"></script>
+    <script src="../shared/nico-playback.js?v=2026101205"></script>
+    <script src="../shared/listening-history.js?v=2026111003"></script>
+    <script src="../script.js?v=2026120302"></script>
+    <script src="../recommendation-web.js?v=2026110101"></script>
+    <script src="../shared/recommendation-ui.js?v=2026110101"></script>
+    <script src="../desktop-large-ui-v2.js?v=2026100802"></script>
+    <script src="../redesign.js?v=2026110101"></script>
+    <script src="../cms-audio-control.js?v=2026120302"></script>
+    <script src="../remote-model.js?v=2026120302"></script>
+    <script src="../remote-host.js?v=2026120302"></script>
+    <script src="../player-studio.js?v=2026110901"></script>
+    <script src="../experience-v3.js?v=2026110101"></script>
+    <script src="../settings-refinement.js?v=2026111003"></script>
+<dialog id="motion-options" aria-labelledby="motion-heading">
+        <form method="dialog">
+            <header><h2 id="motion-heading">再生パネル</h2><button aria-label="閉じる">✕</button></header>
+            <div id="motion-styles"></div>
+            <div id="motion-tune">
+                <label>メイン<input type="color"></label>
+                <label>アクセント<input type="color"></label>
+                <label>背景<input type="color"></label>
+                <label>発光<input type="range" min="0" max="32"></label>
+                <button type="button" id="motion-reset">初期色に戻す</button>
+            </div>
+            <footer><label><input type="checkbox" id="motion-enabled"> 再生中の演出</label><button>完了</button></footer>
+            <small id="motion-limited" hidden>端末またはプレーヤーの設定で動きを抑えています。</small>
+        </form>
+    </dialog>
+    <script src="motion.js?v=2"></script>
+</body>
+</html>
